@@ -22,6 +22,7 @@ from .color_controls import HINT_STYLE as _HINT_STYLE
 from .colors import GRAY, GRAY_RGBA
 from .figure_saving import figure_save_controls
 from .h5ad_export import h5ad_save_controls
+from .group_de import GroupDEPanel
 from .regions_panel import RegionsPanel
 from .version import print_exception
 
@@ -754,6 +755,9 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         get_hex_width=lambda: bin_factor() if bin_toggle.value else None,
     )
     state.regions = regions_panel.regions
+    group_de = GroupDEPanel(state, get_dataset, color_by_genes,
+                            get_hex_width=lambda: bin_factor() if bin_toggle.value else None)
+    group_de.update_hex_width()
     dataset.gene_filter = state.gene_filter.value  # before the gene suggestions are filled in
     controls.refresh_for_dataset()
     state.pathway_listeners.append(controls.refresh_pathway_options)
@@ -873,6 +877,13 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         )
         if typing.enabled.value:
             await run_cell_typing(col)
+
+    def on_field_elsewhere(ds, col: str):
+        """A field added on another tab (e.g. the Single cell tab's selections): offer it here too."""
+        if ds is dataset and col not in controls.field_select.options:
+            controls.refresh_field_options(col)
+
+    state.field_listeners.append(on_field_elsewhere)
 
     def add_and_announce_field(col: str, select: bool):
         dataset.add_field(col)
@@ -1121,6 +1132,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     def update_binning_widgets():
         bin_width.visible = bin_width_note.visible = detail_toggle.visible = view_max.visible = bin_toggle.value
         regions_panel.update_hex_width()
+        group_de.update_hex_width()
 
     async def on_binning_change(event):
         if event.obj is bin_toggle and auto_binned["quiet"]:  # the sample change that set it redraws
@@ -1170,6 +1182,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         sample_nav,
         controls.layout,
         regions_panel.card,
+        group_de.card,
         display_card,
         leiden_card,
         width=380,

@@ -363,6 +363,7 @@ class RegionsPanel:
                         errors.append(str(exc))
                 await busy.step_now("Showing the results")
                 if results:
+                    self.state.de_dialog.on_color_genes = self.color_by_genes  # (the Single cell tab sets its own)
                     self.state.de_dialog.show(results, errors)
         except Exception as exc:
             print_exception()
