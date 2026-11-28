@@ -10,6 +10,7 @@ from . import alignment, windows
 from .alignment_page import build_alignment_page
 from .busy_overlay import BusyOverlay
 from .de_dialog import DEDialog
+from .embedding_page import build_embedding_page
 from .celltype_controls import CellTypingControls
 from .error_dialog import build_error_dialog
 from .gene_filter_controls import GeneFilterControls
@@ -55,17 +56,36 @@ def build() -> pn.viewable.Viewable:
                 del lst[baseline[id(lst)]:]
         else:
             baseline.update({id(lst): len(lst) for lst in listener_lists})
-        # Before anything is drawn or any saved region is placed: they're in the aligned coordinates.
-        alignment.restore_from_cache(state.spatial)
-        spatial_tab = build_spatial_page(state)
-        pathways_tab = build_pathways_page(state)
-        markers_tab = build_markers_page(state)
-        align_tab = build_alignment_page(state)
-        tabs = pn.Tabs(
-            ("Spatial", spatial_tab), ("Pathways", pathways_tab), ("Cell types", markers_tab),
-            ("Align image", align_tab),
-            sizing_mode="stretch_both",
-        )
+        ds = state.spatial
+        if ds.is_spatial:
+            # Before anything is drawn or any saved region is placed: they're in the aligned coordinates.
+            alignment.restore_from_cache(ds)
+            spatial_tab = build_spatial_page(state)
+            pathways_tab = build_pathways_page(state)
+            markers_tab = build_markers_page(state)
+            align_tab = build_alignment_page(state)
+            pages = [("Spatial", spatial_tab)]
+            # The cells on their embeddings too - unless the load page pooled them into hexagons,
+            # which stand in for them everywhere. Built the first time it's opened.
+            single_cell = None
+            if ds.analysis_width is None and ds.pooled_from is None:
+                single_cell = pn.Column(sizing_mode="stretch_both", margin=0)
+                pages.append(("Single cell", single_cell))
+            pages += [("Pathways", pathways_tab), ("Cell types", markers_tab), ("Align image", align_tab)]
+            tabs = pn.Tabs(*pages, sizing_mode="stretch_both")
+            if single_cell is not None:
+                def on_tab(event, holder=single_cell, index=1):
+                    if event.new == index and not len(holder):
+                        with pn.io.hold():
+                            holder[:] = [build_embedding_page(state)]
+
+                tabs.param.watch(on_tab, "active")
+        else:  # single-cell data: no positions, so no Spatial or Align image tab
+            tabs = pn.Tabs(
+                ("Single cell", build_embedding_page(state)), ("Pathways", build_pathways_page(state)),
+                ("Cell types", build_markers_page(state)),
+                sizing_mode="stretch_both",
+            )
         # Top right, in the tabs' row (which has room to spare), on every tab.
         window_btn, window_status = windows.new_window_controls(
             height=30, margin=(2, 8), styles={"position": "absolute", "top": "0", "right": "0", "z-index": "10"})

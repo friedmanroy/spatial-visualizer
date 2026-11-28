@@ -36,29 +36,98 @@ _GENE_SET_CACHE_SIZE = 64
 #: the sample name of every sample laid out side by side (sample_grid), in the Spatial tab's
 #: sample picker; it isn't one of Dataset.sample_ids, so nothing run per sample includes it
 ALL_SAMPLES = "All samples (side by side)"
-#: the obsm entries the viewer reads; loading leaves the others out of memory
-_OBSM_USED = ("spatial", "spatial_original")
+#: obsm entries with more columns than this (e.g. a cell x gene matrix kept there) aren't
+#: read: the viewer only uses coordinates and low-dimensional embeddings
+_OBSM_MAX_COLS = 100
+#: obsm keys holding the viewer's own coordinates (never offered as embeddings)
+SPATIAL_KEYS = ("spatial", "spatial_original")
+#: the load page's "Gene expression from" value meaning adata.X itself (not a layer)
+X_LAYER = "adata.X"
 
 
-def read_viewer_file(path: str):
-    """The AnnData the viewer works on, from an .h5ad file or a Seurat object saved as .rds."""
-    return seurat.read_seurat_rds(path) if seurat.is_rds(path) else read_viewer_h5ad(path)
+def read_viewer_file(path: str, layer: str | None = None):
+    """The AnnData the viewer works on, from an .h5ad file or a Seurat object saved as .rds;
+    with `layer`, .X is that layer of the .h5ad instead."""
+    return seurat.read_seurat_rds(path) if seurat.is_rds(path) else read_viewer_h5ad(path, layer)
 
 
-def read_viewer_h5ad(path: str):
-    """An AnnData of the parts of an .h5ad the viewer uses: X, obs, var, uns and _OBSM_USED.
-    Nothing here reads layers, raw, obsp, varp, varm or other obsm entries, and on huge files
-    those can outweigh X itself. Files in the old layout, not readable piece by piece, are read whole."""
+def _small_obsm(group) -> dict:
+    """The obsm entries of an .h5ad's obsm group the viewer may use: 2-D arrays of at most
+    _OBSM_MAX_COLS columns (coordinates, embeddings). Data frames and wider ones are skipped."""
+    out = {}
+    for key in group:
+        elem = group[key]
+        shape = elem.shape if isinstance(elem, h5py.Dataset) else None
+        if shape is None or len(shape) != 2 or shape[1] > _OBSM_MAX_COLS:
+            continue
+        out[key] = read_elem(elem)
+    return out
+
+
+def read_viewer_h5ad(path: str, layer: str | None = None):
+    """An AnnData of the parts of an .h5ad the viewer uses: X (or `layer` in its place), obs,
+    var, uns and the coordinate / embedding-sized obsm entries (_small_obsm). Nothing here
+    reads other layers, raw, obsp, varp or varm, and on huge files those can outweigh X
+    itself. Files in the old layout, not readable piece by piece, are read whole."""
     with h5py.File(path, "r") as f:
         if not all(isinstance(f.get(k), h5py.Group) and f[k].attrs.get("encoding-type") == "dataframe"
                    for k in ("obs", "var")) or not isinstance(f.get("obsm", f), h5py.Group):
-            return sc.read_h5ad(path)
+            adata = sc.read_h5ad(path)
+            if layer is not None:
+                adata.X = adata.layers[layer]
+            return adata
         # X last: reading spot names briefly takes far more memory than holding them does.
         obs, var = read_elem(f["obs"]), read_elem(f["var"])
-        obsm = {k: read_elem(f["obsm"][k]) for k in _OBSM_USED if k in f.get("obsm", ())}
+        obsm = _small_obsm(f["obsm"]) if "obsm" in f else {}
         uns = read_elem(f["uns"]) if "uns" in f else {}
-        X = read_elem(f["X"]) if "X" in f else None
+        source = f["layers"][layer] if layer is not None else f.get("X")
+        X = read_elem(source) if source is not None else None
     return ad.AnnData(X=X, obs=obs, var=var, obsm=obsm, uns=uns)
+
+
+def h5ad_layers(path: str) -> list[str]:
+    """The names of an .h5ad's layers (none for an .rds, or if they can't be listed)."""
+    if seurat.is_rds(path):
+        return []
+    try:
+        with h5py.File(path, "r") as f:
+            return [str(k) for k in f["layers"]] if isinstance(f.get("layers"), h5py.Group) else []
+    except Exception:
+        return []
+
+
+def read_h5ad_matrix(path: str, layer: str | None):
+    """An .h5ad's .X, or the layer `layer`, alone."""
+    with h5py.File(path, "r") as f:
+        if isinstance(f.get("obs"), h5py.Group):
+            return read_elem(f["layers"][layer] if layer is not None else f["X"])
+    adata = sc.read_h5ad(path)
+    return adata.layers[layer] if layer is not None else adata.X
+
+
+def coordinate_keys(adata) -> list[str]:
+    """obsm keys that could hold 2-D positions: numeric arrays with at least 2 columns, one
+    row per cell (the viewer's own 'spatial_original' left out)."""
+    out = []
+    for key in adata.obsm.keys():
+        if key == "spatial_original":
+            continue
+        try:
+            arr = np.asarray(adata.obsm[key])
+        except Exception:
+            continue
+        if arr.ndim == 2 and arr.shape[0] == adata.n_obs and arr.shape[1] >= 2 and np.issubdtype(arr.dtype, np.number):
+            out.append(str(key))
+    return out
+
+
+def guess_spatial_key(keys: list[str]) -> str | None:
+    """The obsm key most likely to hold spatial coordinates: 'spatial', else one whose name
+    says so; None (not spatial data) if none does - embeddings like X_umap aren't guessed."""
+    if "spatial" in keys:
+        return "spatial"
+    hints = ("spatial", "coord", "centroid", "location", "xy", "pos")
+    return next((k for k in keys if any(h in k.lower() for h in hints)), None)
 
 
 def _evict_oldest(cache: dict):
@@ -189,6 +258,12 @@ class Dataset:
         # Set right after construction (landing page) once the source file path is
         # known; carries any custom category colors saved from a previous session.
         self.color_cache = None  # viewer.cache.ColorCache | None
+
+    @property
+    def is_spatial(self) -> bool:
+        """Whether the cells have spatial coordinates (obsm['spatial']); otherwise the data is
+        shown as single-cell data, on its embeddings only."""
+        return "spatial" in self.adata.obsm
 
     # -- fields / categories -------------------------------------------------
     def classify(self, colname: str) -> fields_mod.FieldSpec:

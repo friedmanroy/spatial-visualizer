@@ -15,19 +15,30 @@ from __future__ import annotations
 import asyncio
 import os
 
+import numpy as np
 import panel as pn
 
-from . import clustering, hexbin, prepool, windows
+from . import clustering, embeddings, hexbin, prepool, windows
 from . import pathways as pathways_mod
 from .cache import ColorCache
 from .color_controls import HINT_STYLE, keep_filled
 from .file_picker import DATA_FILE_PATTERN, build_path_picker, remember_folder_of
 from .seurat import is_rds
-from .state import Dataset, read_viewer_file
+from .state import (X_LAYER, Dataset, coordinate_keys, guess_spatial_key, h5ad_layers, read_h5ad_matrix,
+                    read_viewer_file)
 from .version import print_exception
 
 # First entry of the sample/FOV dropdown: don't split, treat the whole file as one sample.
 NO_SPLIT = "None (single sample / FOV)"
+# Last entry of the coordinates dropdown: the cells have no positions - single-cell data.
+NOT_SPATIAL = "None - not spatial (single-cell data)"
+_COORDS_LABEL = "Spatial coordinates (adata.obsm key)"
+_COORDS_DESCRIPTION = ("The obsm entry holding each cell's x / y position. Choose None for single-cell "
+                       "data: it's then shown on its embeddings (UMAP, PCA...) in a Single cell tab.")
+_LAYER_LABEL = "Gene expression from"
+_LAYER_DESCRIPTION = ("Which matrix the genes are read from - for coloring, normalizing, clustering, cell "
+                      "typing and differential expression alike. Raw counts are normalized + log1p'd "
+                      "when the viewer opens; normalized data is used as it is.")
 
 # Shipped inside the package so it's found however the app was installed/launched.
 DEFAULT_PATHWAYS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "pathways.json")
@@ -55,17 +66,26 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         name="Does an obs column separate samples / fields of view? (leave as None if not)",
         options=[NO_SPLIT], width=_COLUMN_WIDTH - 20,
     )
+    pool_coords_select = pn.widgets.Select(name=_COORDS_LABEL, options=[], width=_COLUMN_WIDTH - 20,
+                                           description="The obsm entry holding each spot's x / y position.")
+    pool_layer_select = pn.widgets.Select(name=_LAYER_LABEL, options=[X_LAYER], width=_COLUMN_WIDTH - 20,
+                                          description=_LAYER_DESCRIPTION, visible=False)
     pool_checkbox = pn.widgets.Checkbox(
         name=f"Pool each sample into about {prepool.PREPOOL_HEXAGONS:,} hexagons (recommended)", value=True,
     )
     pool_hint = hint()
     pool_btn = pn.widgets.Button(name="Continue", button_type="primary", width=120)
     pool_step = pn.Column(
-        _step("Huge samples", pool_hint, pool_sample_select, pool_checkbox),
+        _step("Huge samples", pool_hint, pool_coords_select, pool_layer_select, pool_sample_select, pool_checkbox),
         pn.Row(pool_btn, margin=(10, 0, 0, 0)), visible=False,
     )
 
-    # 1. Samples
+    # 1. Data: where the positions and the expression come from, and the samples.
+    coords_select = pn.widgets.Select(name=_COORDS_LABEL, options=[NOT_SPATIAL], width=_COLUMN_WIDTH - 20,
+                                      description=_COORDS_DESCRIPTION)
+    layer_select = pn.widgets.Select(name=_LAYER_LABEL, options=[X_LAYER], width=_COLUMN_WIDTH - 20,
+                                     description=_LAYER_DESCRIPTION, visible=False)
+    data_hint = hint()
     sample_col_select = pn.widgets.Select(
         name="Does an obs column separate samples / fields of view? (leave as None if not)",
         options=[NO_SPLIT], width=_COLUMN_WIDTH - 20,
@@ -104,10 +124,11 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
     open_btn = pn.widgets.Button(name="Open viewer", button_type="success", width=140)
     open_status = pn.pane.Markdown("")
     # Two columns: what the data is (samples, hexagons) on the left, what's done with it on the right.
+    hex_step = _step("2. Hexagons", unit_info, hex_box)
     steps = pn.Row(
         pn.Column(
-            _step("1. Samples", sample_col_select),
-            _step("2. Hexagons", unit_info, hex_box),
+            _step("1. Data", coords_select, layer_select, data_hint, sample_col_select),
+            hex_step,
             width=_COLUMN_WIDTH, margin=(0, 40, 0, 0),
         ),
         pn.Column(
@@ -122,7 +143,11 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
     )
 
     holder = {"dataset": None, "raw": False, "aggregated": False, "extent": (0.0, 0.0), "spacing": 1.0,
-              "width_subject": "The sample", "header": None}
+              "width_subject": "The sample", "header": None,
+              # the file open, its AnnData, the file's own obsm['spatial'] (None if it has none),
+              # the obsm key chosen for the coordinates (None: not spatial) and the layer read as .X
+              "path": None, "adata": None, "file_spatial": None, "spatial_key": None, "layer": None,
+              "pooled_from": None, "syncing": False, "key_chosen": False}
 
     def unit_word(plural: bool = True) -> str:
         return ("hexagons" if plural else "hexagon") if holder["aggregated"] else ("cells" if plural else "cell")
@@ -141,6 +166,12 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         units = unit_word()
         largest = ds.largest_sample_size()
         where = "the largest sample" if len(ds.sample_ids) > 1 else "the sample"
+        hex_step.visible = ds.is_spatial
+        data_hint.object = (
+            "" if ds.is_spatial else
+            f"<b>Single-cell data</b> (no spatial coordinates): the viewer opens on its embeddings - "
+            f"{', '.join(k for k in ds.adata.obsm.keys()) or 'none in the file yet; PCA / UMAP / t-SNE can be computed'} - "
+            "with the same clustering, cell typing and differential expression.")
         if holder["aggregated"]:
             unit_info.object = (
                 f"{where.capitalize()} has <b>{largest:,} spots</b> (over {hexbin.BINNING_THRESHOLD:,}): too sparse "
@@ -207,6 +238,8 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
             with ds.split_lock:
                 col = None if sample_col_select.value == NO_SPLIT else sample_col_select.value
                 ds.set_sample_column(col)
+                if not ds.is_spatial:  # no positions to measure: never pooled into hexagons
+                    return 0, (0.0, 0.0), 1.0
                 largest = ds.largest_sample()
                 return ds.largest_sample_size(), ds.sample_extent(largest), ds.sample_lattice(largest).spacing
 
@@ -250,22 +283,12 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
             status.object = f"**File not found:** `{path}`"
             return
         steps.visible = pool_step.visible = False
-        holder["header"] = None
+        holder.update(header=None, spatial_key=None, layer=None, file_spatial=None, adata=None, key_chosen=False,
+                      rds_X=None)
+        coords_select.disabled = layer_select.disabled = False
         status.object = ""
         async with busy.show("Loading file...", path):
             await _load(path)
-
-    def no_coordinates(path: str, adata) -> bool:
-        if "spatial" in adata.obsm:
-            return False
-        status.object = (
-            "**No spatial coordinates found in this Seurat object** - none of its images has "
-            "any, and meta.data has no x / y columns. Pick a different file."
-            if is_rds(path) else
-            "**This file has no `adata.obsm['spatial']`** - it doesn't look like "
-            "spatial data. Pick a different file."
-        )
-        return True
 
     async def _load(path: str):
         try:
@@ -273,15 +296,19 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
             if n_spots is not None and n_spots > prepool.PREPOOL_THRESHOLD:
                 busy.step(f"Reading everything but the expression of the {n_spots:,} spots")
                 header = await asyncio.to_thread(prepool.read_header, path)
-                if not no_coordinates(path, header.adata):
+                if coordinate_keys(header.adata):
                     await offer_pooling(header)
+                    return
+                # No positions to pool by: single-cell data, read whole.
+                busy.step("Reading the .h5ad file")
+                adata = await asyncio.to_thread(read_viewer_file, path)
+                raw = await asyncio.to_thread(clustering.looks_like_raw_counts, adata)
+                await open_data(path, adata, raw)
                 return
             busy.step("Reading the Seurat .rds file" if is_rds(path) else "Reading the .h5ad file")
             adata = await asyncio.to_thread(read_viewer_file, path)
-            if no_coordinates(path, adata):
-                return
             raw = await asyncio.to_thread(clustering.looks_like_raw_counts, adata)
-            if adata.n_obs > prepool.PREPOOL_THRESHOLD:  # couldn't be told before reading it all
+            if adata.n_obs > prepool.PREPOOL_THRESHOLD and coordinate_keys(adata):  # couldn't be told before reading it all
                 await offer_pooling(prepool.FileHeader(path, adata, raw, whole=True))
                 return
             await open_data(path, adata, raw)
@@ -300,9 +327,16 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
 
         cat_options = await asyncio.to_thread(categorical_columns)
         cached = ColorCache(header.path).get_sample_column()
+        keys = coordinate_keys(light)
+        layers = h5ad_layers(header.path)
         with pn.io.hold():
             pool_sample_select.options = [NO_SPLIT] + cat_options
             pool_sample_select.value = cached if cached in cat_options else NO_SPLIT
+            pool_coords_select.options = keys
+            pool_coords_select.value = guess_spatial_key(keys) or keys[0]
+            pool_layer_select.options = [X_LAYER] + layers
+            pool_layer_select.value = X_LAYER
+            pool_layer_select.visible = bool(layers)
         holder["header"] = header
         update_pool_hint()
         status.object = (f"**{light.n_obs:,} spots x {light.n_vars:,} genes** in `{header.path}` - "
@@ -334,8 +368,21 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
             return
         col = None if pool_sample_select.value == NO_SPLIT else pool_sample_select.value
         path, n_spots, pooled_from = header.path, header.adata.n_obs, None
+        key = pool_coords_select.value
+        layer = None if pool_layer_select.value == X_LAYER else pool_layer_select.value
         try:
             async with busy.show("Preparing the data...", path):
+                if key != "spatial":  # the chosen positions are what's pooled (and shown)
+                    header.adata.obsm["spatial"] = np.asarray(header.adata.obsm[key])[:, :2].astype(float)
+                if layer != header.layer:
+                    busy.step(f"Reading the layer '{layer}'" if layer else "Reading .X")
+                    header.layer = layer
+                    if header.whole:
+                        header.adata.X = await asyncio.to_thread(read_h5ad_matrix, path, layer)
+                        header.raw = await asyncio.to_thread(clustering.looks_like_raw_counts, header.adata)
+                    else:
+                        header.raw = await asyncio.to_thread(prepool.matrix_looks_raw, path, layer)
+                holder["layer"] = layer
                 if pool_checkbox.visible and pool_checkbox.value:
                     adata = await asyncio.to_thread(prepool.pool, header, col, report=busy.step)
                     pooled_from = n_spots
@@ -343,7 +390,10 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
                     adata = header.adata
                 else:
                     busy.step("Reading the .h5ad file")
-                    adata = await asyncio.to_thread(read_viewer_file, path)
+                    adata = await asyncio.to_thread(read_viewer_file, path, layer)
+                    if key != "spatial":
+                        adata.obsm["spatial"] = np.asarray(adata.obsm[key])[:, :2].astype(float)
+                holder.update(spatial_key="spatial", key_chosen=True)  # already moved to obsm['spatial']
                 holder["header"] = None
                 pool_step.visible = False
                 await open_data(path, adata, header.raw, sample_col=col, pooled_from=pooled_from)
@@ -355,6 +405,33 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         """Sets up the steps for the loaded data (`sample_col`: the sample column already
         chosen on the pooling step, else the one remembered for the file; `pooled_from`: how
         many spots its hexagons were pooled from, if they were)."""
+        if holder["adata"] is not adata:  # a newly read file (not the same one opened again)
+            holder.update(path=path, adata=adata, file_spatial=adata.obsm.get("spatial"))
+        holder["pooled_from"] = pooled_from
+        # Where the positions come from (or none), and which matrix .X is.
+        # obsm['spatial'] may be a copy of another key made here: only the file's own is offered.
+        keys = [k for k in coordinate_keys(adata) if k != "spatial"]
+        if holder["file_spatial"] is not None:
+            keys.insert(0, "spatial")
+        key = holder["spatial_key"]
+        if not holder["key_chosen"] or (key is not None and key not in keys):
+            holder["spatial_key"] = guess_spatial_key(keys)
+            holder["key_chosen"] = True
+        _use_coordinates(adata, holder["spatial_key"], holder["file_spatial"])
+        layers = [] if pooled_from else (list(adata.layers.keys()) if is_rds(path) else h5ad_layers(path))
+        holder["syncing"] = True
+        try:
+            with pn.io.hold():
+                coords_select.options = keys + [NOT_SPATIAL]
+                coords_select.value = holder["spatial_key"] or NOT_SPATIAL
+                # Pooled hexagons summed one matrix already: no other to read.
+                coords_select.disabled = coords_select.disabled or bool(pooled_from)
+                layer_select.options = [X_LAYER] + layers
+                layer_select.value = holder["layer"] or X_LAYER
+                layer_select.visible = bool(layers)
+        finally:
+            holder["syncing"] = False
+
         ds = Dataset(adata, name=os.path.basename(path))
         ds.color_cache = ColorCache(path)
         ds.pooled_from = pooled_from
@@ -382,8 +459,52 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         await on_samples_change()
 
         status.object = (f"Loaded **{adata.n_obs:,} cells x {adata.n_vars:,} genes** from `{path}`"
-                         + (f" - hexagons pooled from {pooled_from:,} spots." if pooled_from else "."))
+                         + (f" (genes from the layer '{holder['layer']}')" if holder["layer"] else "")
+                         + (f" - hexagons pooled from {pooled_from:,} spots." if pooled_from else ".")
+                         + ("" if ds.is_spatial else " No spatial coordinates chosen: it opens as single-cell data."))
         steps.visible = True
+
+    async def reopen(raw: bool | None = None):
+        """Sets the steps up again on the same data, e.g. after another coordinates key or layer
+        was chosen (keeping the sample column chosen)."""
+        ds = holder["dataset"]
+        if ds is None:
+            return
+        col = None if sample_col_select.value == NO_SPLIT else sample_col_select.value
+        await open_data(holder["path"], holder["adata"], holder["raw"] if raw is None else raw,
+                        sample_col=col, pooled_from=holder["pooled_from"])
+
+    async def on_coords_change(event):
+        key = None if event.new == NOT_SPATIAL else event.new
+        # Async watchers run after the change that fired them - filling the picker in (syncing)
+        # included - so a value already in use is no change.
+        if holder["syncing"] or holder["adata"] is None or key == holder["spatial_key"]:
+            return
+        holder["spatial_key"] = key
+        detail = "single-cell data, no positions" if event.new == NOT_SPATIAL else f"obsm['{event.new}']"
+        async with busy.show("Using other coordinates...", detail):
+            await reopen()
+
+    async def on_layer_change(event):
+        layer = None if event.new == X_LAYER else event.new
+        if holder["syncing"] or holder["adata"] is None or layer == holder["layer"]:  # (see on_coords_change)
+            return
+        path, adata = holder["path"], holder["adata"]
+        try:
+            async with busy.show("Reading the gene expression...", f"layer '{layer}'" if layer else ".X"):
+                if is_rds(path):
+                    if holder.get("rds_X") is None:
+                        holder["rds_X"] = adata.X
+                    adata.X = adata.layers[layer] if layer else holder["rds_X"]
+                else:
+                    adata.X = await asyncio.to_thread(read_h5ad_matrix, path, layer)
+                holder["layer"] = layer
+                busy.step("Checking whether it holds raw counts")
+                raw = await asyncio.to_thread(clustering.looks_like_raw_counts, adata)
+                await reopen(raw)
+        except Exception as exc:
+            print_exception()
+            status.object = f"**Couldn't read that layer:** {exc}"
 
     async def on_open(event):
         ds = holder["dataset"]
@@ -409,6 +530,8 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
                                                         ds.hex_filter.normalize)
                 ds.normalized_spots = True
         normalize_checkbox.disabled = ds.counts is not None
+        # .X may now be normalized in place: reading another layer or re-measuring would start from that.
+        coords_select.disabled = layer_select.disabled = ds.counts is not None
         gene_filter = state.gene_filter.value
         if "PC1" not in ds.signed_fields:  # once, should opening be retried
             units = "hexagons" if ds.analysis_width is not None else f"{ds.adata.n_obs:,} cells"
@@ -452,16 +575,27 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
                 print_exception()
                 open_status.object = f"**Cell typing failed:** {exc}"
                 return
+        if not ds.is_spatial and not any("umap" in k.lower() for k in embeddings.embedding_keys(ds.adata)):
+            # Single-cell data opens on a UMAP: made now if the file has none.
+            try:
+                async with busy.show("Computing a UMAP...", f"{ds.adata.n_obs:,} cells, {gene_filter.describe()}"):
+                    await asyncio.to_thread(embeddings.compute_umap, ds, 2, report=busy.step,
+                                            gene_filter=gene_filter)
+            except Exception:  # nice to have: other embeddings can still be shown or computed
+                print_exception()
         if ds.color_cache is not None:
             ds.color_cache.set_sample_column(sample_col)
         state.spatial = ds
         state.pathways_path = DEFAULT_PATHWAYS_PATH if os.path.exists(DEFAULT_PATHWAYS_PATH) else ""
         state.pathways = pathways_mod.load_pathways(state.pathways_path)
         async with busy.show("Opening the viewer...", f"{ds.adata.n_obs:,} cells in {len(ds.sample_ids)} sample(s)"):
-            await busy.step_now("Measuring each sample's cell layout and drawing the first sample")
+            await busy.step_now("Measuring each sample's cell layout and drawing the first sample" if ds.is_spatial
+                                else "Drawing the cells on their embedding")
             on_ready()
 
     load_btn.on_click(on_load)
+    coords_select.param.watch(on_coords_change, "value")
+    layer_select.param.watch(on_layer_change, "value")
     pool_sample_select.param.watch(update_pool_hint, "value")
     pool_btn.on_click(on_pool_continue)
     open_btn.on_click(on_open)
@@ -470,9 +604,22 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
     return pn.Column(
         pn.Row(pn.pane.Markdown("# Spatial Transcriptomics Visualizer", margin=(0, 10)), window_btn, margin=0),
         window_status,
-        "Enter the path to an AnnData `.h5ad` file with spatial coordinates in "
-        "`adata.obsm['spatial']`, or a Seurat object (v4 or v5) saved with `saveRDS` as `.rds`.",
+        "Enter the path to an AnnData `.h5ad` file - spatial (coordinates in an `adata.obsm` entry, "
+        "e.g. `obsm['spatial']`) or single-cell - or a Seurat object (v4 or v5) saved with `saveRDS` as `.rds`.",
         pn.Column(path_picker, load_btn, status, width=680, margin=0),
         pool_step,
         steps,
     )
+
+
+def _use_coordinates(adata, key: str | None, file_spatial):
+    """Puts the positions in obsm[`key`] (None: none - single-cell data) in obsm['spatial'],
+    where the whole viewer reads them; the file's own obsm['spatial'] (`file_spatial`) is put
+    back when that key is chosen again."""
+    if key is None:
+        adata.obsm.pop("spatial", None)
+    elif key == "spatial":
+        if file_spatial is not None:
+            adata.obsm["spatial"] = file_spatial
+    else:
+        adata.obsm["spatial"] = np.asarray(adata.obsm[key])[:, :2].astype(float)

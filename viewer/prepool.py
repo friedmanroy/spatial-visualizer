@@ -66,6 +66,7 @@ class FileHeader:
     adata: ad.AnnData  # obs, var, uns and obsm['spatial']; X only if `whole`
     raw: bool  # .X looks like raw counts
     whole: bool  # .X was read too: the file can't be read piece by piece
+    layer: str | None = None  # the layer read in place of .X (None: .X itself)
 
 
 def read_header(path: str) -> FileHeader:
@@ -79,12 +80,21 @@ def read_header(path: str) -> FileHeader:
                       and (enc == "csr_matrix" or isinstance(x, h5py.Dataset)))
             if pieces:
                 obs, var = read_elem(f["obs"]), read_elem(f["var"])
-                obsm = {"spatial": read_elem(f["obsm"]["spatial"])} if "spatial" in f.get("obsm", ()) else {}
+                # Only what could be coordinates (2-3 columns): wider entries can be huge here.
+                obsm = {k: read_elem(f["obsm"][k]) for k in f.get("obsm", ())
+                        if isinstance(f["obsm"][k], h5py.Dataset) and f["obsm"][k].ndim == 2
+                        and 2 <= f["obsm"][k].shape[1] <= 3}
                 uns = read_elem(f["uns"]) if "uns" in f else {}
                 light = ad.AnnData(obs=obs, var=var, obsm=obsm, uns=uns)
                 return FileHeader(path, light, _looks_raw(x), whole=False)
     adata = read_viewer_file(path)
     return FileHeader(path, adata, clustering.looks_like_raw_counts(adata), whole=True)
+
+
+def matrix_looks_raw(path: str, layer: str | None) -> bool:
+    """_looks_raw on the file's .X, or on its layer `layer`."""
+    with h5py.File(path, "r") as f:
+        return _looks_raw(f["layers"][layer] if layer is not None else f["X"])
 
 
 def _looks_raw(x) -> bool:
@@ -112,7 +122,7 @@ def _row_chunks(header: FileHeader):
         return
     n_vars = header.adata.n_vars
     with h5py.File(header.path, "r") as f:
-        x = f["X"]
+        x = f["layers"][header.layer] if header.layer is not None else f["X"]
         if isinstance(x, h5py.Dataset):  # dense
             for start in range(0, x.shape[0], _CHUNK_ROWS):
                 yield start, sp.csr_matrix(np.asarray(x[start:start + _CHUNK_ROWS], dtype=np.float32))
