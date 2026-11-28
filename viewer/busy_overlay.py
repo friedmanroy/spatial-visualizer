@@ -31,6 +31,9 @@ _BOX_STYLES = {
 }
 #: how often (s) the box is redrawn while up - drives the elapsed-time counter
 _TICK = 0.5
+#: at most this many finished stages are listed (the latest); earlier ones are counted in one
+#: line, so a long step's checklist never outgrows the window
+_MAX_DONE_SHOWN = 12
 
 
 def _fmt_seconds(s: float) -> str:
@@ -126,6 +129,11 @@ class BusyOverlay:
         lines = [f"<div style='font-size:16px'><b>{html.escape(title)}</b></div>"]
         if detail:
             lines.append(f"<div style='color:#555;font-size:13px;margin-bottom:6px'>{html.escape(detail)}</div>")
+        if len(done) > _MAX_DONE_SHOWN:
+            hidden = done[:-_MAX_DONE_SHOWN]
+            lines.append(f"<div style='color:#2e7d32'>✓ {len(hidden)} earlier stages done "
+                         f"<span style='color:#888'>({_fmt_seconds(sum(t for _, t in hidden))})</span></div>")
+            done = done[-_MAX_DONE_SHOWN:]
         for text, took in done:
             lines.append(f"<div style='color:#2e7d32'>✓ {html.escape(text)} "
                          f"<span style='color:#888'>({_fmt_seconds(took)})</span></div>")

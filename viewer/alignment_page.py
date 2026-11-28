@@ -11,16 +11,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import html
 import os
 
 import numpy as np
+import pandas as pd
 import panel as pn
 from bokeh.events import Pan, PanEnd, PanStart, Tap
 from bokeh.models import ColumnDataSource, CustomJS, PanTool, WheelZoomTool
 from bokeh.palettes import Viridis256
 
-from . import alignment, hexbin, spatial_plot, tissue_image
+from . import alignment, auto_align, hexbin, spatial_plot, tissue_image
 from .color_controls import HINT_STYLE
 from .colors import GRAY_RGBA, pack_rgb
 from .file_picker import build_path_picker, remember_folder_of
@@ -33,7 +35,7 @@ _MODES = {
     "Rotate & scale the cells": "rotate",
     "Place landmarks": "landmarks",
 }
-_TOTAL_COUNTS, _SPOTS, _GENE = "Total counts", "Spots per hexagon", "A gene"
+_TOTAL_COUNTS, _SPOTS, _GENE, _FIELD = "Total counts", "Spots per hexagon", "A gene", "A numeric field"
 #: a click of a button that removes regions must be followed by another within this long (ms)
 _CONFIRM_MS = 4000
 #: with this many landmark pairs or more, a mirrored image is looked for
@@ -139,12 +141,34 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
         description="The image only turns in 90° steps or mirrors; the cells do the rest.",
     )
     show_select = pn.widgets.Select(
-        name="Color the cells by", options=[_TOTAL_COUNTS, _SPOTS, _GENE], value=_TOTAL_COUNTS,
+        name="Color the cells by", options=[_TOTAL_COUNTS, _SPOTS, _GENE, _FIELD], value=_TOTAL_COUNTS,
         sizing_mode="stretch_width",
         description="Pick whatever shows the tissue's outline and structure best.",
     )
     gene_input = pn.widgets.TextInput(name="Gene", placeholder="e.g. a marker of a clear structure",
                                       visible=False, sizing_mode="stretch_width")
+    numeric_fields = [c for c in dataset.adata.obs.columns
+                      if pd.api.types.is_numeric_dtype(dataset.adata.obs[c])
+                      and not pd.api.types.is_bool_dtype(dataset.adata.obs[c])]
+    field_select = pn.widgets.Select(name="Field", options=numeric_fields, visible=False,
+                                     sizing_mode="stretch_width",
+                                     description="A numeric obs column, e.g. n_reads or total_counts")
+    auto_btn = pn.widgets.Button(name="Find the alignment automatically", button_type="primary",
+                                 sizing_mode="stretch_width", margin=(6, 5, 4, 5))
+    outline_btn = pn.widgets.Button(name="Use the tissue outline only", button_type="light",
+                                    sizing_mode="stretch_width", margin=(0, 5, 4, 5),
+                                    description="Lays the cells' outline over the tissue's in the image")
+    auto_hint = pn.pane.HTML(
+        "Pools the spots into hexagons of several sizes (from about 300 to 40 across) and, for each, tries "
+        "every turn, size and mirror image three ways: sliding a picture of the cells colored as above over "
+        "the image for where the two look most alike (works for a tile cut from a larger section too); "
+        "matching SIFT features of the two (fitted with RANSAC); and laying the cells' outline over the "
+        "tissue's (needs no structure, but the cells must cover about the same tissue the image shows). A "
+        "fit by the pictures wins if they clearly match there; otherwise the outline's. With a scale factor "
+        "for the image, sizes near the one it implies are tried. Check the result, fine-tune it by dragging "
+        "or with landmarks, then <b>Apply</b>.",
+        styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 5))
+    auto_status = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 5), styles={"font-size": "13px"})
     hex_size = pn.widgets.EditableFloatSlider(name=hexbin.EDGE_LABEL, start=0.1, end=1.0, value=0.5,
                                               sizing_mode="stretch_width")
     hex_size_hint = pn.pane.HTML("Starts at the Spatial tab's size. " + hexbin.EDGE_DESCRIPTION,
@@ -291,8 +315,28 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
             gene = gene_input.value.strip()
             values = dataset.bin_gene_values(gene, idx, binning) if gene else None
             return values, html.escape(gene)
+        if show_select.value == _FIELD:
+            values, _ = cell_values(sample)
+            return (None if values is None else binning.mean(values)), html.escape(field_select.value or "")
         totals, what = cell_totals()
         return np.log1p(binning.sum(totals[idx])), f"{what} (log)"
+
+    def cell_values(sample: str) -> tuple[np.ndarray | None, bool]:
+        """(each of the sample's cells' value as chosen in "Color the cells by", whether a
+        picture of them should average the values - a field - rather than sum them)."""
+        idx = dataset.sample_indices(sample)
+        what = show_select.value
+        if what == _SPOTS:
+            return np.ones(len(idx)), False
+        if what == _GENE:
+            values = dataset.gene_values(gene_input.value.strip()) if gene_input.value.strip() else None
+            return (None if values is None else values[idx]), False
+        if what == _FIELD:
+            if not field_select.value:
+                return None, True
+            col = pd.to_numeric(dataset.adata.obs[field_select.value], errors="coerce")
+            return col.to_numpy(dtype=float, na_value=np.nan)[idx], True
+        return cell_totals()[0][idx], False
 
     def colors_for(values: np.ndarray | None, n: int) -> np.ndarray:
         if values is None:
@@ -587,6 +631,7 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
 
     def recolor(*events):
         gene_input.visible = show_select.value == _GENE
+        field_select.visible = show_select.value == _FIELD
         sample = sample_select.value
         values, what = hex_values(sample)
         cells.data["fill_color"] = colors_for(values, get_geometry(sample)[0].n_bins)
@@ -630,6 +675,7 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
     orientation.param.watch(on_orientation, "value")
     show_select.param.watch(recolor, "value")
     gene_input.param.watch(recolor, "value")
+    field_select.param.watch(recolor, "value")
     hex_size.param.watch(on_hex_size, "value_throttled")
     reset_btn.on_click(lambda event: set_sim(starting_sim(sample_select.value, from_record=False)))
 
@@ -657,6 +703,73 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
             params.data = {**params.data, "mode": [value]}
 
     mode.param.watch(lambda event: use_mode(event.new), "value")
+
+    # -- automatic alignment (auto_align: SIFT + RANSAC, and the tissue's outline) ---------------
+    def scale_known() -> bool:
+        """Whether the image came with a scale factor (find_background_images labels it when not)."""
+        return "no scale factor" not in image_select.value
+
+    async def on_auto(event):
+        await run_auto(functools.partial(auto_align.align_auto, scale_known=scale_known()),
+                       "Finding the alignment...")
+
+    async def on_outline(event):
+        await run_auto(functools.partial(auto_align.align_auto, methods=("outline",), scale_known=scale_known()),
+                       "Laying the cells' outline over the tissue's...")
+
+    async def run_auto(method, message: str):
+        sample = sample_select.value
+        values, mean = cell_values(sample)
+        if values is None:
+            auto_status.object = "Choose a gene or field to color the cells by first."
+            return
+        img, scalef = images[image_select.value]
+        coords = alignment.original_coords(dataset, sample)
+        spacing = sample_base(sample)[0]
+        try:
+            async with state.busy.show(message,
+                                       f"{len(coords):,} cells, {img.shape[1]:,} × {img.shape[0]:,} px image"):
+                result = await asyncio.to_thread(method, coords, values, spacing, img, scalef, mean,
+                                                 report=state.busy.step)
+        except ValueError as exc:
+            auto_status.object = f"<b style='color:#b45309'>{html.escape(str(exc))}</b>"
+            return
+        except Exception as exc:
+            print_exception()
+            auto_status.object = f"<b style='color:#b91c1c'>Automatic alignment failed:</b> {html.escape(str(exc))}"
+            return
+        anchor = sample_base(sample)[1]
+        with pn.io.hold():
+            landmarks.update(pairs=[], pending=None)
+            # The image only mirrors through its orientation: match the result's.
+            if np.linalg.det(alignment.compose(orient(), result.matrix)[:, :2]) < 0:
+                orientation.value = "Flip horizontal" if result.mirrored else "As stored"
+            M = alignment.compose(orient(), result.matrix)
+            if np.linalg.det(M[:, :2]) > 0:
+                sim = alignment.Similarity.from_matrix(M, anchor)
+                set_sim(sim)
+                center.data = {"px": [anchor[0]], "py": [anchor[1]], "x": [sim.center[0]], "y": [sim.center[1]]}
+                draw_dial(sample, sim)
+            draw_landmarks()
+        scale = float(np.sqrt(abs(np.linalg.det(result.matrix[:, :2]))))
+        how = {
+            "features": f"Placed by <b>{result.n_inliers}</b> of {result.n_matches} SIFT feature matches (they're "
+                        f"{result.rms:.3g} units apart on average; the pictures correlate {result.match:.2f} there)",
+            "template": f"Placed where the cells' picture and the image look most alike (correlation "
+                        f"<b>{result.match:.2f}</b>; a clear match is above {auto_align.MIN_MATCH:g})",
+            "outline": "Placed by the tissue's outline - check that the cells cover the same tissue as the image: "
+                       "if they're only part of it, this placement is a guess",
+        }[result.method]
+        auto_status.object = (
+            how + (", image mirrored" if result.mirrored else "")
+            + f", on the spots pooled into {result.n_hexagons:,} hexagons {result.pool_width:.3g} units wide"
+            + (f". The cells cover the image's tissue with <b>{result.overlap:.0%}</b> overlap"
+               if result.method == "outline" else
+               f". <b>{result.on_tissue:.0%}</b> of the cells land on the image's tissue")
+            + f", scaled ×{scale:.3g}. Check it with the cell opacity, then <b>Apply</b> - or fine-tune it first.")
+
+    auto_btn.on_click(on_auto)
+    outline_btn.on_click(on_outline)
 
     # -- applying -------------------------------------------------------------------------
     armed = {"button": None, "timer": None, "label": ""}
@@ -763,8 +876,12 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
 
     sidebar = pn.Column(
         section("1. What to align"), sample_select, image_select, loader_card, orientation,
-        section("2. What the cells show"), show_select, gene_input, hex_size, hex_size_hint, opacity,
-        section("3. Move the cells"), mode, mode_hint,
+        section("2. What the cells show"), show_select, gene_input, field_select, hex_size, hex_size_hint, opacity,
+        section("3. Move the cells"),
+        pn.pane.HTML("<b>Automatically</b>", margin=(4, 5, 0, 5), styles={"font-size": "13px"}),
+        auto_hint, auto_btn, outline_btn, auto_status,
+        pn.pane.HTML("<b>By hand</b>", margin=(8, 5, 0, 5), styles={"font-size": "13px"}),
+        mode, mode_hint,
         pn.Row(x_input, y_input, sizing_mode="stretch_width", margin=0),
         pn.Row(scale_input, angle_input, sizing_mode="stretch_width", margin=0), reset_btn,
         section("Landmarks (faster)"), lm_hint, lm_status, mirror_btn,
