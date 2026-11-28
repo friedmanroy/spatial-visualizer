@@ -1,12 +1,29 @@
 # Spatial Transcriptomics Visualizer
 
 An interactive [Panel](https://panel.holoviz.org/) + [Bokeh](https://bokeh.org/) viewer for
-spatial transcriptomics data, built to work with **any** AnnData `.h5ad` file rather than one
-specific dataset. Nothing about the obs schema is hardcoded: after loading a file you choose
-which obs column separates samples/fields-of-view, and color everything either by an obs field or by gene expression / gene-set (pathway) scores.
+spatial transcriptomics data - and for single-cell data, on its embeddings - built to work with
+**any** AnnData `.h5ad` file rather than one specific dataset. Nothing about the obs schema is
+hardcoded: after loading a file you choose which `obsm` entry holds the coordinates (if any),
+which matrix the genes come from, and which obs column separates samples/fields-of-view, and
+color everything either by an obs field or by gene expression / gene-set (pathway) scores.
 
 ## Features
 
+- **Coordinates and gene matrix** - the load page asks which `obsm` entry holds each cell's
+  x / y position (`spatial` if there is one, else a key named like `xy` / `centroid` /
+  `coord`), or **None** for single-cell data; the chosen positions are used as
+  `obsm['spatial']` everywhere. **Gene expression from** picks `adata.X` or any of the file's
+  layers - for coloring, normalizing, clustering, cell typing and differential expression alike
+  (raw counts in the chosen matrix are normalized as usual).
+- **Single cell tab** - the cells on any embedding in `obsm` (UMAP, PCA, t-SNE...), in 2-D or
+  3-D: pick the embedding and which of its components go on each axis; in 3-D, drag to turn the
+  cells. **PCA**, **UMAP**, **UMAP 3D** and **t-SNE** buttons compute them (on the normalized
+  expression's highly variable genes; UMAP and t-SNE from the PCA, the file's own `X_pca` if it
+  has one). The same Field / Gene & Pathway coloring as the Spatial tab, and **lasso
+  selections** - in 2-D or 3-D - compared with differential expression or saved as a
+  `selections` field. Single-cell data (no coordinates chosen) opens on this tab, with a UMAP
+  computed if the file has none, and Leiden, cell typing and **Save .h5ad** here; spatial data
+  gets it as an extra tab (except data pooled into hexagons on load).
 - **Generic field coloring** - pick any obs column; categorical fields get one checkbox +
   clickable color swatch per category (click a swatch to open the color picker), continuous
   fields are automatically binned into 10 groups with equal numbers of cells (so long-tailed
@@ -123,14 +140,19 @@ which obs column separates samples/fields-of-view, and color everything either b
   searchable, sortable gene table (log2 FC, adjusted p-value, % of cells expressing on each
   side), buttons to color by the top up / down or checked genes, and a CSV download. Cells
   in one drawn region aren't independent replicates, so treat the p-values as a ranking.
+- **Compare groups** - differential expression between categories of any categorical field:
+  one or more categories (e.g. Leiden clusters 1 and 3) against other chosen categories or all
+  other cells, with the same test and results pop-up as the regions. On the Spatial and Single
+  cell tabs.
 - **Save .h5ad** - the red button next to **Save figure…** saves the data with everything the
   viewer added as a new `.h5ad`, at the finest resolution it holds (the file's cells / spots,
   or the ~2 million hexagons per sample of a pooled huge file): `.X` as loaded (raw counts),
   every obs column including Leiden clusterings, suggested cell types and principal
   components, each pathway's score as `pathway_<name>` (scored as the plot shows it - per
   spot, or on its hexagon when spots are pooled), the drawn regions as a `regions` column,
-  and the categories' colors in `uns`. Samples aligned on the **Align image** tab are saved
-  in their aligned coordinates (see below).
+  and the categories' colors in `uns`. Embeddings in `obsm` (the file's and those computed on
+  the Single cell tab) are kept. Samples aligned on the **Align image** tab are saved in their
+  aligned coordinates (see below).
 - **Align image** - for files whose tissue image doesn't line up with the cells. Pick a sample
   and an image; the cells are drawn as hexagons colored by total counts (or spots per hexagon,
   or a gene) over the image, starting at its center, with an opacity slider to see through
@@ -139,7 +161,15 @@ which obs column separates samples/fields-of-view, and color everything either b
   angle. **Landmarks** are faster: click a spot on the cells, then the same spot on the image;
   1 pair shifts the cells onto it, 2 or more also scale and rotate them (least squares), with
   the average distance left shown, and from 3 pairs on a mirrored image is detected and a
-  fix offered. **Apply** rewrites the sample's `obsm['spatial']` in the stored image's frame,
+  fix offered. **Find the alignment automatically** places the cells itself: their spots are
+  pooled into hexagons of several sizes, and for each, three ways are tried over every turn,
+  size and mirror image - sliding a picture of the cells (colored by total counts, spots, a gene
+  or any numeric field) over the image for where the two look most alike, both high-passed
+  (works for a capture tile cut from a larger section), matching SIFT features (OpenCV) with
+  RANSAC, and laying the cells' outline over the tissue's (for whole sections). A fit by the
+  pictures wins if they clearly match there, otherwise the outline's; a rectangular tile never
+  gets an outline fit, and when nothing fits it says so. Check the result, fine-tune it, then
+  apply. **Apply** rewrites the sample's `obsm['spatial']` in the stored image's frame,
   so the image lines up "As stored" here and in scanpy / squidpy; the original coordinates
   stay in `obsm['spatial_original']` and the transform in `uns['spatial_alignment']`, and it
   can be undone. Align before drawing regions: aligning a sample with drawn regions removes
@@ -244,8 +274,8 @@ python st_visualizer.py     # or, after installing: spatial-visualizer
 
 (Or double-click a `Start Spatial Visualizer` launcher, see above.) This opens a browser tab with a landing page. From there:
 
-1. Enter (or browse to) the path of a spatial `.h5ad` file - it must have coordinates in
-   `adata.obsm['spatial']` - or of a Seurat object (v4 or v5) saved with `saveRDS` as `.rds`.
+1. Enter (or browse to) the path of an `.h5ad` file - spatial (coordinates in any `obsm`
+   entry) or single-cell - or of a Seurat object (v4 or v5) saved with `saveRDS` as `.rds`.
    R isn't needed to read it. The app uses the `Spatial` assay's raw counts if there are any
    (else the active assay's, else its normalized `data`), and `meta.data` becomes the obs
    columns. Coordinates come from the object's images (Visium, Slide-seq, Xenium / FOV), or
@@ -253,14 +283,17 @@ python st_visualizer.py     # or, after installing: spatial-visualizer
    them apart, so you can pick it as the sample column. Matrices Seurat v5 keeps on disk
    (BPCells) can't be read from the `.rds` alone; convert them to a regular sparse matrix in R
    before saving.
-2. Once loaded, go through the numbered steps: **Samples** (the obs column separating
-   samples / fields of view, or **None**; remembered for next time), **Hexagons** (shown when a
+2. Once loaded, go through the numbered steps: **Data** (the `obsm` key of the coordinates, or
+   **None** for single-cell data; the matrix the genes come from, `adata.X` or a layer; and the
+   obs column separating samples / fields of view, or **None** - remembered for next time),
+   **Hexagons** (shown when a
    sample has more than a million spots: their edge length, and which low-data hexagons to
    leave out), **Normalize** (whether to `normalize_total` before the `log1p`; off by default),
    **Leiden clustering** and **Cell types** (both optional, on the hexagons or the cells).
 3. Click **Open viewer**. The **Spatial** tab shows each cell as a hexagon, square or circle (auto-detected)
    (sized so they tile the tissue by default, adjustable with the **Cell size** slider) with per-sample
-   navigation and the Field / Gene & Pathway coloring controls described above.
+   navigation and the Field / Gene & Pathway coloring controls described above. Single-cell
+   data opens on the **Single cell** tab instead.
 
 Closing the last browser tab shuts the server down automatically (after about 3 s,
 so a page reload doesn't).
@@ -284,16 +317,20 @@ Start Spatial Visualizer (Mac).command / (Windows).bat   double-click launchers
 viewer/
   cli.py                 starts the server (shared by the script and the installed command)
   app.py                 assembles the landing page and the tabbed main viewer
-  landing.py              load page: file, samples, hexagons, normalization, Leiden, cell types
+  landing.py              load page: file, coordinates, gene matrix, samples, hexagons, normalization, Leiden, cell types
   prepool.py              pooling samples over 30M spots into ~2M hexagons while the file is read
   h5ad_export.py          "Save .h5ad…": the data plus everything the viewer added
   spatial_page.py          "Spatial" tab
   alignment_page.py        "Align image" tab: move a sample's cells onto its tissue image
   alignment.py             the transforms behind it, and applying / undoing / restoring them
+  auto_align.py            automatic alignment: template matching, SIFT + RANSAC, tissue outlines
+  embedding_page.py        "Single cell" tab: embeddings in 2-D / 3-D, lasso selections and their DE
+  embeddings.py            which obsm entries are embeddings; PCA / UMAP / t-SNE on demand
   regions.py               lasso-drawn regions: polygons -> cells, saved per dataset
   regions_panel.py         "Regions & differential expression" panel + region outlines on the plot
   de.py                    differential expression between regions (scanpy rank_genes_groups)
   de_dialog.py             pop-up with DE results: volcano plot, gene table, CSV download
+  group_de.py              "Compare groups" panel: DE between categories of an obs field
   pathways_page.py         "Pathways" tab: add/remove custom gene sets
   color_controls.py        shared Field / Gene & Pathway coloring controls
   fields.py                 generic obs-column classification (categorical/binned/unusable)
@@ -312,7 +349,7 @@ viewer/
   collapsible.py             the sidebar's collapsible sections (much cheaper to open than pn.Card)
   windows.py                 "Open another window": a separate copy of the app on a random port
   spatial_plot.py            spatial rendering (hexagon/square/circle glyphs sized from cell spacing)
-  state.py                   AppState / Dataset - loaded AnnData(s) + caches
+  state.py                   AppState / Dataset - loaded AnnData(s) + caches; reading coordinates, embeddings, layers
   cache.py                   persists per-dataset color/field choices and regions to cache/
   file_picker.py              native OS file-picker integration
   error_dialog.py             global error popup
