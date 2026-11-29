@@ -180,14 +180,15 @@ def _knn_transformer(n_obs: int, n_neighbors: int):
     )
 
 
-def _analysis_genes(adata, report=_no_report, gene_filter: GeneFilter | None = None) -> np.ndarray:
+def _analysis_genes(adata, report=_no_report, gene_filter: GeneFilter | None = None,
+                    use_file_hvg: bool = True) -> np.ndarray:
     """Boolean mask over adata's genes that PCA uses: the highly variable ones (the file's
-    own choice, else the 2000 most variable), leaving out background genes."""
+    own choice if `use_file_hvg`, else the 2000 most variable), leaving out background genes."""
     keep = ~background_genes(adata, gene_filter)
     if keep.sum() < 2:
         raise ValueError("Leaving out the background genes leaves fewer than 2 genes - "
                          "relax the background-gene filter.")
-    if "highly_variable" in adata.var.columns:  # the file's own choice of genes
+    if use_file_hvg and "highly_variable" in adata.var.columns:  # the file's own choice of genes
         hvg_mask = adata.var["highly_variable"].to_numpy(dtype=bool) & keep
     else:
         candidates = keep

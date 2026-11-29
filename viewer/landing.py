@@ -18,7 +18,7 @@ import os
 import numpy as np
 import panel as pn
 
-from . import clustering, embeddings, hexbin, prepool, windows
+from . import cell_cycle, clustering, embeddings, hexbin, prepool, windows
 from . import pathways as pathways_mod
 from .cache import ColorCache
 from .color_controls import HINT_STYLE, keep_filled
@@ -543,6 +543,17 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
                     ds.add_field(col)
             except Exception:  # nice to have: the viewer still opens without them
                 print_exception()
+        cc_cols = (cell_cycle.S_SCORE, cell_cycle.G2M_SCORE, cell_cycle.PHASE)
+        if not any(c in ds.adata.obs.columns for c in cc_cols):  # the file's own scores are kept
+            units = "hexagons" if ds.analysis_width is not None else f"{ds.adata.n_obs:,} cells"
+            try:
+                async with busy.show("Scoring the cell cycle...", f"on the {units} (S and G2M marker genes)"):
+                    for col in await asyncio.to_thread(cell_cycle.score_cell_cycle, ds, report=busy.step):
+                        ds.add_field(col)
+            except ValueError as exc:  # e.g. a gene panel without the markers
+                print(f"Cell-cycle scores skipped: {exc}")
+            except Exception:  # nice to have: the viewer still opens without them
+                print_exception()
         cluster_col = None
         if leiden_checkbox.value:
             hexes = ds.analysis_width is not None
@@ -579,7 +590,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
             # Single-cell data opens on a UMAP: made now if the file has none.
             try:
                 async with busy.show("Computing a UMAP...", f"{ds.adata.n_obs:,} cells, {gene_filter.describe()}"):
-                    await asyncio.to_thread(embeddings.compute_umap, ds, 2, report=busy.step,
+                    await asyncio.to_thread(embeddings.compute_umap, ds, report=busy.step,
                                             gene_filter=gene_filter)
             except Exception:  # nice to have: other embeddings can still be shown or computed
                 print_exception()

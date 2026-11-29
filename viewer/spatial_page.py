@@ -7,7 +7,6 @@ import html
 import os
 
 import numpy as np
-import pandas as pd
 import panel as pn
 from bokeh.events import RangesUpdate, Tap
 from bokeh.models import BooleanFilter, CDSView, ColumnDataSource, CustomJS
@@ -19,8 +18,8 @@ from .collapsible import Collapsible
 from .color_controls import ColorControls, keep_filled
 from .celltype_controls import results_html
 from .color_controls import HINT_STYLE as _HINT_STYLE
-from .colors import GRAY, GRAY_RGBA
-from .figure_saving import figure_save_controls
+from .colors import GRAY_RGBA
+from .figure_saving import add_coloring, figure_save_controls
 from .h5ad_export import h5ad_save_controls
 from .group_de import GroupDEPanel
 from .regions_panel import RegionsPanel
@@ -1212,26 +1211,8 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
                 keep &= np.asarray(drawn, dtype=bool)
             layers.append(figure_export.Layer(x[keep], y[keep], np.asarray(data["fill_color"])[keep], shape, props))
             codes.append(np.asarray(data["hv_code"])[keep])
-        spec = figure_export.FigureSpec(box, layers, alpha=cell_opacity.value,
-                                        expression=controls.mode.value != "Field")
-        if spec.expression:
-            is_gene = controls.expr_mode.value == "Gene"
-            spec.channels = {label: (w["gene"].value.strip() if is_gene else w["pathway"].value)
-                             for label, w in controls.channel_widgets.items()}
-        elif controls.field_select.value:
-            field = controls.field_select.value
-            fs = dataset.classify(field)
-            if fs.kind == "categorical":  # the selected categories that are in view
-                shown = np.unique(np.concatenate(codes)) if codes else []
-                active = controls.active_labels()
-                spec.legend = [(fs.categories[c], fs.colors.get(fs.categories[c], GRAY))
-                               for c in shown if c >= 0 and fs.categories[c] in active]
-            else:
-                values = pd.to_numeric(dataset.adata.obs[field], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-                bounds = [float(np.nanmin(values))] + [float(b) for b in fs.bin_edges]
-                if bounds[0] >= bounds[1]:
-                    bounds[0] = bounds[1] - abs(bounds[1]) * 1e-6 - 1e-12
-                spec.colorbar = (field, [fs.colors.get(c, GRAY) for c in fs.categories], bounds)
+        spec = figure_export.FigureSpec(box, layers, alpha=cell_opacity.value)
+        add_coloring(spec, controls, dataset, codes)
         if regions_panel.show_outlines.value:
             spec.regions = [(r.name, r.color, r.polygons)
                             for r in regions_panel.regions.in_sample(sample_select.value) if r.polygons]

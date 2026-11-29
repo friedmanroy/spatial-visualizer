@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import os
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -22,12 +23,13 @@ from bokeh.events import Pan, PanEnd, PanStart, SelectionGeometry
 from bokeh.models import ColumnDataSource, CustomJS, LassoSelectTool, PanTool, WheelZoomTool
 from bokeh.plotting import figure
 
-from . import clustering, de, embeddings, hover
+from . import clustering, de, embeddings, figure_export, hover
 from . import regions as regions_mod
 from .celltype_controls import results_html
 from .collapsible import Collapsible
 from .color_controls import HINT_STYLE, _SWATCH_CSS, _SWATCH_SIZE, ColorControls, keep_filled
 from .colors import GRAY_RGBA, default_categorical_palette
+from .figure_saving import add_coloring, figure_save_controls
 from .group_de import GroupDEPanel
 from .h5ad_export import h5ad_save_controls
 from .version import print_exception
@@ -47,6 +49,7 @@ _START_YAW, _START_PITCH = 0.6, 0.35
 #: radians the 3-D view turns per screen pixel dragged
 _TURN_PER_PX = 0.01
 _MIN_COLORING_HEIGHT = 340
+_ALL_CELLS = "All cells"
 
 
 @dataclass
@@ -54,8 +57,6 @@ class Selection:
     name: str
     color: str
     cells: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
-    # (view, xs, ys) of each lasso drawn in 2-D, `view` being (embedding, x component, y component)
-    outlines: list = field(default_factory=list)
 
 
 class Selections:
@@ -85,7 +86,7 @@ class Selections:
             labels[s.cells] = s.name
         return pd.Categorical(labels, categories=self.names())
 
-    def add(self, cells: np.ndarray, outline, to: str | None) -> Selection:
+    def add(self, cells: np.ndarray, to: str | None) -> Selection:
         sel = self.get(to) if to else None
         if sel is None:
             while self.get(f"Selection {self._next}") is not None:
@@ -97,8 +98,6 @@ class Selections:
             self._next += 1
             self.items.append(sel)
         sel.cells = np.union1d(sel.cells, cells)
-        if outline is not None:
-            sel.outlines.append(outline)
         return sel
 
     def remove(self, name: str):
@@ -149,13 +148,46 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
                                      sizing_mode="stretch_width")
     pca_btn = pn.widgets.Button(name="PCA", sizing_mode="stretch_width", margin=(5, 2))
     umap_btn = pn.widgets.Button(name="UMAP", sizing_mode="stretch_width", margin=(5, 2))
-    umap3_btn = pn.widgets.Button(name="UMAP 3D", sizing_mode="stretch_width", margin=(5, 2))
     tsne_btn = pn.widgets.Button(name="t-SNE", sizing_mode="stretch_width", margin=(5, 2))
+    compute_on = pn.widgets.Select(name="Compute on", options=[_ALL_CELLS], value=_ALL_CELLS,
+                                   sizing_mode="stretch_width",
+                                   description="All cells, or only the cells of one lasso selection")
     compute_hint = pn.pane.HTML(
-        "Computed on the normalized expression (highly variable genes, background genes left out); "
-        f"UMAP and t-SNE from the first {embeddings.N_PCS_USED} principal components (the file's own "
-        "<code>X_pca</code> if it has one). t-SNE is slow on more than ~100,000 cells.",
+        f"Computed on the normalized expression (highly variable genes, background genes left out); PCA "
+        f"makes {embeddings.N_PCS} components, UMAP and t-SNE as many as set under <b>parameters</b> below "
+        f"({embeddings.N_COMPONENTS} by default: shown in 2-D, or 3-D with the 3D button), from the first "
+        "principal components (the file's own <code>X_pca</code> if it has "
+        "one). On a selection: a new PCA of only its cells, on the genes most variable among them; the "
+        "other cells are left out of that embedding. t-SNE is slow on more than ~100,000 cells.",
         styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 5))
+    n_components = pn.widgets.IntInput(
+        name="Components (UMAP, t-SNE)", value=embeddings.N_COMPONENTS, start=2, end=10, step=1,
+        sizing_mode="stretch_width",
+        description=f"How many dimensions UMAP and t-SNE make (t-SNE at most {embeddings.MAX_TSNE_COMPONENTS}); "
+                    "3 or more can be shown in 3-D")
+    n_pcs = pn.widgets.IntInput(name="Principal components used", value=embeddings.N_PCS_USED, start=2,
+                                end=embeddings.N_PCS, step=1, sizing_mode="stretch_width",
+                                description="How many of the first PCs UMAP and t-SNE start from")
+    n_neighbors = pn.widgets.IntInput(name="UMAP: neighbors", value=embeddings.N_NEIGHBORS, start=2, end=200,
+                                      step=1, sizing_mode="stretch_width",
+                                      description="Fewer: finer local structure; more: broader, global structure")
+    min_dist = pn.widgets.FloatInput(name="UMAP: min_dist", value=embeddings.MIN_DIST, start=0.0, end=1.0,
+                                     step=0.05, sizing_mode="stretch_width",
+                                     description="Smaller: tighter, more separated clumps; larger: more evenly spread")
+    perplexity = pn.widgets.FloatInput(name="t-SNE: perplexity", value=embeddings.PERPLEXITY, start=2, end=200,
+                                       step=5, sizing_mode="stretch_width",
+                                       description="Roughly how many neighbors each cell keeps close")
+    for w in (n_components, n_pcs, n_neighbors, min_dist, perplexity):
+        keep_filled(w)
+    params_reset = pn.widgets.Button(name="Back to the defaults", button_type="light", sizing_mode="stretch_width",
+                                     margin=(4, 5))
+    params_card = Collapsible(
+        pn.pane.HTML(f"Defaults: {embeddings.N_COMPONENTS} components, {embeddings.N_PCS_USED} PCs; UMAP {embeddings.N_NEIGHBORS} neighbors, "
+                     f"min_dist {embeddings.MIN_DIST:g}; t-SNE perplexity {embeddings.PERPLEXITY:g} (scanpy's).",
+                     styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5)),
+        pn.Row(n_components, n_pcs, sizing_mode="stretch_width", margin=0), pn.Row(n_neighbors, min_dist, sizing_mode="stretch_width", margin=0), perplexity, params_reset,
+        title="UMAP / t-SNE parameters", collapsed=True, margin=(4, 5),
+    )
     compute_status = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5))
     header = pn.pane.HTML("", sizing_mode="stretch_width", margin=(6, 10, 0, 10),
                           styles={"font-size": "14px", "line-height": "1.5"})
@@ -178,9 +210,15 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
     fig.x_range.renderers = [bounds_renderer]
     fig.y_range.renderers = [bounds_renderer]
     outline_source = ColumnDataSource(data={"xs": [], "ys": [], "color": []})
-    fig.patches("xs", "ys", source=outline_source, fill_alpha=0, line_color="white", line_width=5)
-    fig.patches("xs", "ys", source=outline_source, fill_color="color", fill_alpha=0.06, line_color="color",
-                line_width=2.5)
+    label_source = ColumnDataSource(data={"x": [], "y": [], "text": [], "color": []})
+    outline_renderers = [
+        fig.patches("xs", "ys", source=outline_source, fill_alpha=0, line_color="white", line_width=5),
+        fig.patches("xs", "ys", source=outline_source, fill_color="color", fill_alpha=0.06, line_color="color",
+                    line_width=2.5),
+        fig.text("x", "y", text="text", source=label_source, text_color="color", text_align="center",
+                 text_baseline="bottom", y_offset=-4, text_font_size="13px", text_font_style="bold",
+                 background_fill_color="white", background_fill_alpha=0.75),
+    ]
     formatter = hover.add_hover(fig, [points], source)
     lasso = LassoSelectTool(renderers=[], description="Lasso: select cells")
     fig.add_tools(lasso)
@@ -189,8 +227,9 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
     js_args = {"params": params, "src": source}
     params.js_on_change("data", CustomJS(args=js_args, code=_PROJECT_JS + "const p = params.data; "
                                                                           "project(p.yaw[0], p.pitch[0]);"))
+    drag_args = {**js_args, "outlines": outline_renderers}
     for event, phase in ((PanStart, "start"), (Pan, "move"), (PanEnd, "end")):
-        fig.js_on_event(event, CustomJS(args=js_args, code=_PROJECT_JS + f'const PHASE = "{phase}";' + _DRAG_JS))
+        fig.js_on_event(event, CustomJS(args=drag_args, code=_PROJECT_JS + f'const PHASE = "{phase}";' + _DRAG_JS))
 
     view = {"key": None, "points3": None}  # the embedding shown; its 3-D points in the unit cube
 
@@ -215,10 +254,6 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
             return view["points3"] @ embeddings.rotation(p["yaw"][0], p["pitch"][0]).T
         E = np.asarray(adata.obsm[view["key"]])
         return E[:, [int(comp_x.value) - 1, int(comp_y.value) - 1]].astype(np.float64)
-
-    def view_id():
-        """What a 2-D lasso outline is drawn on (3-D views have no lasting outlines)."""
-        return None if is3d() else (view["key"], comp_x.value, comp_y.value)
 
     def draw_positions():
         key = view["key"]
@@ -286,8 +321,14 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
             controls.expr_mode.value = "Gene"
             controls.set_genes(genes)
 
-    selections_panel = _SelectionsPanel(state, ds, fig, lasso, pan_tool, projected, view_id, outline_source,
-                                        on_change=recolor, add_field=lambda col: add_and_announce_field(col, True),
+    def on_selections_change():
+        with pn.io.hold():
+            recolor()
+            refresh_compute_on()
+
+    selections_panel = _SelectionsPanel(state, ds, fig, lasso, pan_tool, projected, outline_source, label_source,
+                                        on_change=on_selections_change,
+                                        add_field=lambda col: add_and_announce_field(col, True),
                                         color_by_genes=color_by_genes)
     group_de = GroupDEPanel(state, get_dataset, color_by_genes)
 
@@ -326,7 +367,7 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
             syncing["on"] = True
             try:
                 set_components(key)
-                if key == embeddings.UMAP_3D_KEY and comps(key) >= 3:
+                if key.startswith(embeddings.UMAP_3D_KEY) and comps(key) >= 3:
                     dims.value = "3D"
             finally:
                 syncing["on"] = False
@@ -399,29 +440,74 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
     opacity.param.watch(lambda e: setattr(points.glyph, "fill_alpha", e.new), "value")
 
     # -- computing embeddings ---------------------------------------------------------------
-    async def compute(what: str, func, *args):
+    def refresh_compute_on():
+        options = {_ALL_CELLS: _ALL_CELLS}
+        for s in selections_panel.store.items:
+            options[f"{s.name} ({len(s.cells):,} cells)"] = s.name
+        keep = compute_on.value if compute_on.value in options.values() else _ALL_CELLS
+        compute_on.options = options
+        compute_on.value = keep
+
+    def compute_kwargs(kind: str) -> tuple[dict, str]:
+        """The chosen parameters for `kind` ("pca" / "umap" / "tsne"), and how to say them."""
+        if kind == "pca":
+            return {}, ""
+        k = int(n_components.value)
+        if kind == "tsne":
+            k = min(k, embeddings.MAX_TSNE_COMPONENTS)
+        kw = {"n_components": k, "n_pcs": int(n_pcs.value)}
+        said = [f"{k} components", f"{kw['n_pcs']} PCs"]
+        if kind == "umap":
+            kw.update(n_neighbors=int(n_neighbors.value), min_dist=float(min_dist.value))
+            said += [f"{kw['n_neighbors']} neighbors", f"min_dist {kw['min_dist']:g}"]
+        else:
+            kw["perplexity"] = float(perplexity.value)
+            said.append(f"perplexity {kw['perplexity']:g}")
+        return kw, ", ".join(said)
+
+    async def compute(what: str, kind: str, func, *args):
         gene_filter = state.gene_filter.value
+        kw, said = compute_kwargs(kind)
+        name = compute_on.value if compute_on.value != _ALL_CELLS else None
+        sel = selections_panel.store.get(name) if name else None
+        if name and sel is None:
+            compute_status.object = "That selection no longer exists."
+            return
+        if sel is not None:
+            kw.update(cells=np.sort(sel.cells), name=sel.name)
+        count = len(sel.cells) if sel is not None else n
+        whose = f"the {count:,} cells of {html.escape(sel.name)}" if sel is not None else f"{n:,} cells"
         try:
-            async with busy.show(f"Computing {what}...", f"{n:,} cells, {gene_filter.describe()}"):
-                key = await asyncio.to_thread(func, ds, *args, report=busy.step, gene_filter=gene_filter)
+            async with busy.show(f"Computing {what}...", f"{whose}, {gene_filter.describe()}"
+                                 + (f", {said}" if said else "")):
+                key = await asyncio.to_thread(func, ds, *args, report=busy.step, gene_filter=gene_filter, **kw)
                 await busy.step_now("Drawing it")
                 refresh_embedding_options(select=key)
         except Exception as exc:
             print_exception()
             compute_status.object = f"<b>{html.escape(what)} failed:</b> {html.escape(str(exc))}"
             return
-        compute_status.object = f"Added <code>obsm['{key}']</code>."
+        compute_status.object = (f"Added <code>obsm['{html.escape(key)}']</code> ({whose}"
+                                 + (f"; {said}" if said else "") + ")."
+                                 + (" The other cells aren't part of it, so they aren't shown." if sel else ""))
 
-    def compute_on_click(what: str, func, *args):
+    def compute_on_click(what: str, kind: str, func, *args):
         # A real coroutine function: Panel only awaits callbacks that are one (not a lambda returning one).
         async def handler(event):
-            await compute(what, func, *args)
+            await compute(what, kind, func, *args)
         return handler
 
-    pca_btn.on_click(compute_on_click("PCA", embeddings.compute_pca))
-    umap_btn.on_click(compute_on_click("UMAP", embeddings.compute_umap, 2))
-    umap3_btn.on_click(compute_on_click("a 3-D UMAP", embeddings.compute_umap, 3))
-    tsne_btn.on_click(compute_on_click("t-SNE", embeddings.compute_tsne))
+    pca_btn.on_click(compute_on_click("PCA", "pca", embeddings.compute_pca))
+    umap_btn.on_click(compute_on_click("UMAP", "umap", embeddings.compute_umap))
+    tsne_btn.on_click(compute_on_click("t-SNE", "tsne", embeddings.compute_tsne))
+
+    def on_params_reset(event):
+        with pn.io.hold():
+            n_components.value = embeddings.N_COMPONENTS
+            n_pcs.value, n_neighbors.value = embeddings.N_PCS_USED, embeddings.N_NEIGHBORS
+            min_dist.value, perplexity.value = embeddings.MIN_DIST, embeddings.PERPLEXITY
+
+    params_reset.on_click(on_params_reset)
 
     # -- fields, genes and pathways changing elsewhere --------------------------------------
     def add_and_announce_field(col: str, select: bool):
@@ -551,22 +637,77 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
         pn.pane.HTML("<b>Dragging on the plot</b>", margin=(6, 5, 0, 5), styles={"font-size": "13px"}),
         drag_mode, drag_hint, reset_btn,
         pn.pane.HTML("<b>Compute</b>", margin=(6, 5, 0, 5), styles={"font-size": "13px"}),
-        pn.Row(pca_btn, umap_btn, umap3_btn, tsne_btn, sizing_mode="stretch_width", margin=0),
-        compute_hint, compute_status, point_size, opacity,
+        compute_on,
+        pn.Row(pca_btn, umap_btn, tsne_btn, sizing_mode="stretch_width", margin=0),
+        compute_status, compute_hint, params_card, point_size, opacity,
         title="Embedding", collapsed=False,
     )
     controls.layout.min_height = _MIN_COLORING_HEIGHT
     sidebar = pn.Column(embedding_card, controls.layout, selections_panel.card, group_de.card, *sidebar_cards,
                         width=380, sizing_mode="stretch_height", scroll=True)
     use_drag_mode()
+    refresh_compute_on()
     refresh_embedding_options()
 
-    header_items = [header]
+    # -- saving the view as a figure (figure_export) -----------------------------------
+    def known(obj, name):  # set by the browser once the plot is drawn; unset until then
+        try:
+            value = getattr(obj, name)
+            return float(value) if value else None
+        except Exception:
+            return None
+
+    def figure_spec() -> figure_export.FigureSpec | str:
+        """What the canvas shows right now: the cells in view, as drawn (colors, point size),
+        the legend for their colors and the selection outlines."""
+        if view["key"] is None:
+            return "No embedding to save yet."
+        xr, yr = fig.x_range, fig.y_range
+        ends = [known(r, a) for r in (xr, yr) for a in ("start", "end")]
+        width, height = known(fig, "inner_width"), known(fig, "inner_height")
+        if None in ends or not width or not height:
+            return "The plot hasn't been drawn yet."
+        x0, x1, y0, y1 = min(ends[:2]), max(ends[:2]), min(ends[2:]), max(ends[2:])
+        data = source.data
+        x, y = np.asarray(data["x"], dtype=float), np.asarray(data["y"], dtype=float)
+        keep = np.isfinite(x) & np.isfinite(y) & (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
+        px_per_unit = min(width / (x1 - x0), height / (y1 - y0))
+        layer = figure_export.Layer(x[keep], y[keep], np.asarray(data["fill_color"])[keep], "Points",
+                                    {"size": float(point_size.value), "px_per_unit": px_per_unit})
+        spec = figure_export.FigureSpec((x0, x1, y0, y1), [layer], alpha=opacity.value, y_down=False)
+        add_coloring(spec, controls, ds, [np.asarray(data["hv_code"])[keep]])
+        spec.regions = selections_panel.figure_regions()
+        return spec
+
+    def figure_name() -> str:
+        if controls.mode.value == "Field":
+            what = controls.field_select.value or "cells"
+        else:
+            is_gene = controls.expr_mode.value == "Gene"
+            names = [w["gene"].value.strip() if is_gene else w["pathway"].value
+                     for w in controls.channel_widgets.values()]
+            what = "_".join(nm for nm in names if nm) or "expression"
+        return "_".join([os.path.splitext(ds.name)[0], view["key"] or "embedding", what])
+
+    def prepare_figure():
+        spec = figure_spec()
+        if isinstance(spec, str):
+            return spec
+        return (lambda path, fmt: figure_export.render(spec, path, fmt)), figure_name()
+
+    save_fig_controls, save_fig_status = figure_save_controls(
+        prepare_figure, busy,
+        "Saves exactly what the plot shows now - same view, colors, selection outlines - as a figure with a legend",
+    )
+    header_row = [header, save_fig_controls]
+    header_items = [save_fig_status]
     if own_clustering:  # (the Spatial tab has its own button for spatial data)
         save_btn, save_status = h5ad_save_controls(lambda: ds, lambda: state.pathways,
                                                    lambda: (selections_panel.store, selections_panel.field_name),
                                                    busy)
-        header_items = [pn.Row(header, save_btn, sizing_mode="stretch_width", margin=0), save_status]
+        header_row.append(save_btn)
+        header_items.append(save_status)
+    header_items.insert(0, pn.Row(*header_row, sizing_mode="stretch_width", margin=0))
     plot_area = pn.Column(*header_items, pn.pane.Bokeh(fig, sizing_mode="stretch_both"),
                           sizing_mode="stretch_both", margin=0)
     return pn.Row(sidebar, plot_area, sizing_mode="stretch_both")
@@ -575,14 +716,15 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
 class _SelectionsPanel:
     """The sidebar card listing the lasso selections, with their differential expression."""
 
-    def __init__(self, state, dataset, fig, lasso, pan_tool, projected, view_id, outline_source, on_change,
+    def __init__(self, state, dataset, fig, lasso, pan_tool, projected, outline_source, label_source, on_change,
                  add_field, color_by_genes):
         self.state = state
         self.dataset = dataset
         self.store = Selections(dataset)
         self.projected = projected
-        self.view_id = view_id
         self.outline_source = outline_source
+        self.label_source = label_source
+        self._outlines: list[tuple[str, str, list]] = []  # (name, color, [(xs, ys), ...]) as drawn
         self.on_change = on_change
         self.add_field = add_field
         self.color_by_genes = color_by_genes
@@ -599,6 +741,9 @@ class _SelectionsPanel:
         self.only_selected = pn.widgets.Checkbox(name="Gray out cells outside the selections", value=False,
                                                  margin=(6, 5, 2, 5))
         self.only_selected.param.watch(lambda e: self.on_change(), "value")
+        self.show_outlines = pn.widgets.Checkbox(name="Outline and name the selections", value=True,
+                                                 margin=(2, 5, 2, 5))
+        self.show_outlines.param.watch(lambda e: self.refresh_outlines(), "value")
         self.save_btn = pn.widgets.Button(name=f"Save as field '{self.field_name}'", sizing_mode="stretch_width",
                                           margin=(5, 5), description="Adds the selections as a field to color by")
         self.save_btn.on_click(self._on_save)
@@ -619,7 +764,8 @@ class _SelectionsPanel:
             "No selections yet: turn on <b>Select cells</b> and drag around cells on the plot - in 2-D or 3-D.",
             styles=HINT_STYLE, sizing_mode="stretch_width", margin=(4, 5))
         self.card = Collapsible(
-            self.draw_toggle, self.target, self.empty_hint, self.list_box, self.only_selected, self.save_btn,
+            self.draw_toggle, self.target, self.empty_hint, self.list_box, self.only_selected, self.show_outlines,
+            self.save_btn,
             self.status, pn.pane.HTML("<b>Differential expression</b>", margin=(10, 5, 0, 5)),
             self.comparison, self.sel_a, self.sel_b, self.method, self.de_btn, self.last_btn, self.de_status,
             title="Selections & differential expression", collapsed=True,
@@ -645,13 +791,30 @@ class _SelectionsPanel:
         return f"<span style='color:#555;font-size:13px'>Selections: {', '.join(parts)}</span>"
 
     def refresh_outlines(self):
-        here = self.view_id()
-        xs, ys, colors = [], [], []
-        for s in self.store.items:
-            for view, pxs, pys in s.outlines:
-                if here is not None and view == here:
-                    xs.append(np.asarray(pxs)), ys.append(np.asarray(pys)), colors.append(s.color)
+        """Outlines each selection's cells where they're drawn now (any embedding, 2-D or the
+        3-D view's current angle), named above its largest part."""
+        self._outlines = []
+        if self.show_outlines.value and self.store.items:
+            xy = self.projected()
+            for s in self.store.items:
+                lines = embeddings.cell_outlines(xy, s.cells)
+                if lines:
+                    self._outlines.append((s.name, s.color, [(line[:, 0], line[:, 1]) for line in lines]))
+        xs, ys, colors, labels = [], [], [], {"x": [], "y": [], "text": [], "color": []}
+        for name, color, polygons in self._outlines:
+            for pxs, pys in polygons:
+                xs.append(pxs), ys.append(pys), colors.append(color)
+            pxs, pys = max(polygons, key=lambda p: np.ptp(p[0]) * np.ptp(p[1]))
+            labels["x"].append(float((pxs.min() + pxs.max()) / 2))
+            labels["y"].append(float(pys.max()))
+            labels["text"].append(name)
+            labels["color"].append(color)
         self.outline_source.data = {"xs": xs, "ys": ys, "color": colors}
+        self.label_source.data = labels
+
+    def figure_regions(self) -> list[tuple[str, str, list]]:
+        """The outlines as drawn, for figure_export."""
+        return list(self._outlines)
 
     def refresh(self):
         items = self.store.items
@@ -726,8 +889,7 @@ class _SelectionsPanel:
         inside = regions_mod.cells_in_polygon(self.projected(), xs, ys)
         target = self.target.value
         to = target.removeprefix("Add to ") if target != _NEW else None
-        here = self.view_id()
-        sel = self.store.add(np.flatnonzero(inside), None if here is None else (here, xs, ys), to)
+        sel = self.store.add(np.flatnonzero(inside), to)
         self.card.collapsed = False
         self._changed()
         self.status.object = (f"{'Grew' if to else 'Made'} <b>{html.escape(sel.name)}</b>: {len(sel.cells):,} cells."
@@ -805,8 +967,8 @@ function project(a, b) {
 }
 """
 
-#: A drag in the Rotate mode (PHASE: start / move / end): turns the points live, and only
-#: sends the new angles to Python when the drag ends.
+#: A drag in the Rotate mode (PHASE: start / move / end): turns the points live (hiding the
+#: selection outlines meanwhile), and only sends the new angles to Python when the drag ends.
 _DRAG_JS = """
 const p = params.data;
 if (p.mode[0] !== "rotate" || !p.is3d[0]) return;
@@ -817,6 +979,8 @@ if (PHASE === "start") {
 }
 const d = drags[params.id];
 if (d == null) return;
+// The selection outlines are hidden while turning; Python redraws them for the new angle.
+for (const r of outlines) r.visible = PHASE === "end";
 if (PHASE === "end") {
     delete drags[params.id];
     if (d.now != null) params.data = {...p, yaw: [d.now[0]], pitch: [d.now[1]]};

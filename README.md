@@ -17,11 +17,15 @@ color everything either by an obs field or by gene expression / gene-set (pathwa
   (raw counts in the chosen matrix are normalized as usual).
 - **Single cell tab** - the cells on any embedding in `obsm` (UMAP, PCA, t-SNE...), in 2-D or
   3-D: pick the embedding and which of its components go on each axis; in 3-D, drag to turn the
-  cells. **PCA**, **UMAP**, **UMAP 3D** and **t-SNE** buttons compute them (on the normalized
-  expression's highly variable genes; UMAP and t-SNE from the PCA, the file's own `X_pca` if it
-  has one). The same Field / Gene & Pathway coloring as the Spatial tab, and **lasso
-  selections** - in 2-D or 3-D - compared with differential expression or saved as a
-  `selections` field. Single-cell data (no coordinates chosen) opens on this tab, with a UMAP
+  cells. **PCA**, **UMAP** and **t-SNE** buttons compute them (on the normalized expression's
+  highly variable genes; UMAP and t-SNE from the PCA, the file's own `X_pca` if it has one), each
+  with several components - PCA 50, UMAP and t-SNE 3 by default, so they can be shown in 2-D or
+  3-D; **UMAP / t-SNE parameters** sets the number of components (t-SNE at most 3), the PCs used, UMAP's neighbors and `min_dist`, and
+  t-SNE's perplexity. **Compute on** a lasso selection instead of all cells to re-embed just those
+  cells (their own PCA and variable genes, saved as e.g. `X_umap_Selection_1`). The same Field /
+  Gene & Pathway coloring as the Spatial tab, and **lasso selections** - in 2-D or 3-D, each
+  outlined and named on whatever embedding is shown - compared with differential expression or
+  saved as a `selections` field. **Save figure…** saves the view as in the Spatial tab. Single-cell data (no coordinates chosen) opens on this tab, with a UMAP
   computed if the file has none, and Leiden, cell typing and **Save .h5ad** here; spatial data
   gets it as an extra tab (except data pooled into hexagons on load).
 - **Generic field coloring** - pick any obs column; categorical fields get one checkbox +
@@ -85,6 +89,12 @@ color everything either by an obs field or by gene expression / gene-set (pathwa
   when the load page pooled spots into them (each spot gets its hexagon's value), else on the
   cells. In a Gene & Pathway channel (`PC1 (field)`...), positive and negative values get
   opposite colors.
+- **Cell-cycle scores** - opening the viewer also adds `S_score`, `G2M_score` and `phase`
+  (G1 / S / G2M), made like scVelo's `score_genes_cell_cycle` but with scanpy alone:
+  `sc.tl.score_genes` of scVelo's S and G2/M marker genes (Tirosh et al. 2016, matched
+  case-insensitively), the phase being the higher score, or G1 when both are below 0. Scored on
+  the hexagons when spots were pooled into them, else on the cells; skipped when the file already
+  has these fields or has fewer than 5 markers of either phase (e.g. a gene panel without them).
 - **Leiden clustering** - at load time or from the **Leiden clustering & cell types** panel,
   using scanpy's standard pipeline (HVGs, PCA, neighbors, `sc.tl.leiden`), on the hexagons
   when the load page pooled spots into them (every spot gets its hexagon's cluster), else on
@@ -337,6 +347,7 @@ viewer/
   colors.py                 palette assignment, RGB blending
   histogram.py               gene/pathway score distribution histograms
   pathways.py                pathways.json + custom pathway loading, score_genes scoring
+  cell_cycle.py              cell-cycle scores (scVelo's S / G2M genes, scanpy's score_genes) on load
   clustering.py              normalization check, PCA/neighbors, Leiden (per cell or per hex bin)
   hexbin.py                  hexagonal binning (huge samples, sub-cellular spots), hexagon filter
   hex_filter_controls.py     hexagon filter widgets

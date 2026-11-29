@@ -1,4 +1,4 @@
-"""Saving the Spatial tab's current view as a publication-style matplotlib figure: the
+"""Saving the Spatial (or Single cell) tab's current view as a publication-style matplotlib figure: the
 same cells, colors, regions and background image, cropped to exactly what the canvas
 shows, plus a legend for what the colors mean. The differential-expression pop-up's
 volcano plot is saved the same way (render_volcano).
@@ -49,7 +49,9 @@ CROP_MARGIN = 0.03
 @dataclass
 class Layer:
     """Markers drawn with one glyph: centers, packed colors (colors.pack_rgb) and the
-    glyph's shape ("Hexagons" / "Squares" / "Circles") and properties (data units)."""
+    glyph's shape ("Hexagons" / "Squares" / "Circles") and properties (data units) - or
+    "Points": dots `size` screen pixels across on a canvas showing `px_per_unit` pixels per
+    data unit (the Single cell tab), drawn as big relative to the view as on screen."""
     x: np.ndarray
     y: np.ndarray
     colors: np.ndarray
@@ -68,6 +70,7 @@ class FigureSpec:
     colorbar: tuple[str, list[str], list[float]] | None = None  # (field, bin colors, bin boundaries)
     regions: list[tuple[str, str, list]] = field(default_factory=list)  # (name, color, [(xs, ys), ...])
     image: tuple[np.ndarray, float, float, float, float] | None = None  # (RGBA uint8, x, y, dw, dh)
+    y_down: bool = True  # the y axis points down (spatial coordinates); False: up (embeddings)
 
 
 def unpack_colors(packed: np.ndarray) -> np.ndarray:
@@ -103,6 +106,9 @@ def cropped_box(box, layers: list[Layer]) -> tuple[float, float, float, float]:
         return box
     extents = []
     for layer in shown:
+        if layer.shape == "Points":
+            extents.append((layer.x.min(), layer.x.max(), layer.y.min(), layer.y.max()))
+            continue
         verts = _marker_vertices(layer)
         extents.append((verts[..., 0].min(), verts[..., 0].max(), verts[..., 1].min(), verts[..., 1].max()))
     dx0, dx1 = min(e[0] for e in extents), max(e[1] for e in extents)
@@ -112,15 +118,18 @@ def cropped_box(box, layers: list[Layer]) -> tuple[float, float, float, float]:
     return (max(x0, dx0 - margin), min(x1, dx1 + margin), max(y0, dy0 - margin), min(y1, dy1 + margin))
 
 
-def _draw_regions(ax, regions, halo: str):
+def _draw_regions(ax, regions, halo: str, y_down: bool = True):
     for name, color, polygons in regions:
+        if not polygons:
+            continue
         for xs, ys in polygons:
             xs, ys = list(xs) + [xs[0]], list(ys) + [ys[0]]
             ax.plot(xs, ys, color=halo, linewidth=REGION_HALO_WIDTH, solid_joinstyle="round", zorder=3)
             ax.plot(xs, ys, color=color, linewidth=REGION_LINE_WIDTH, solid_joinstyle="round", zorder=4)
-        # Name just above the region's largest polygon (y points down: its smallest y is its top).
+        # Name just above the region's largest polygon (y pointing down, its smallest y is its top).
         xs, ys = max(polygons, key=lambda p: np.ptp(p[0]) * np.ptp(p[1]))
-        ax.annotate(name, (float(np.mean([min(xs), max(xs)])), float(min(ys))), xytext=(0, 4),
+        top = min(ys) if y_down else max(ys)
+        ax.annotate(name, (float(np.mean([min(xs), max(xs)])), float(top)), xytext=(0, 4),
                     textcoords="offset points", ha="center", va="bottom", color=color,
                     fontsize=FONT_SIZE, zorder=5, annotation_clip=True,
                     path_effects=[patheffects.withStroke(linewidth=3, foreground=halo)])
@@ -212,13 +221,20 @@ def render(spec: FigureSpec, path: str, fmt: str):
             if not len(layer.x):
                 continue
             rgba = np.c_[unpack_colors(layer.colors), np.full(len(layer.x), spec.alpha)]
+            if layer.shape == "Points":
+                # As big next to the view as on screen: the map's short side is FIGURE_SHORT_SIDE inches.
+                pt_per_unit = FIGURE_SHORT_SIDE * 72 / min(w, h)
+                diameter = float(layer.props["size"]) * pt_per_unit / float(layer.props["px_per_unit"])
+                ax.scatter(layer.x, layer.y, s=diameter ** 2, c=rgba, marker="o", linewidths=0, zorder=1,
+                           rasterized=True)
+                continue
             # Cells are rasterized in a PDF (vector text and lines stay sharp, the file stays small).
             ax.add_collection(PolyCollection(_marker_vertices(layer), facecolors=rgba, edgecolors="none",
                                              linewidths=0, antialiaseds=False, zorder=1, rasterized=True))
-        _draw_regions(ax, spec.regions, halo="white" if spec.expression else "black")
+        _draw_regions(ax, spec.regions, halo="white" if spec.expression else "black", y_down=spec.y_down)
 
         ax.set_xlim(x0, x1)
-        ax.set_ylim(y1, y0)  # y points down, as in the viewer
+        ax.set_ylim(*((y1, y0) if spec.y_down else (y0, y1)))  # as in the viewer
         ax.set_aspect("equal")
         ax.set_xticks([])
         ax.set_yticks([])
