@@ -103,6 +103,29 @@ def normalize_if_raw(adata) -> bool:
     return True
 
 
+# log1p of any count is far below this: a larger value means .X isn't log-scale.
+_MAX_LOG_VALUE = 50.0
+
+
+def seurat_hvg(adata, **kwargs) -> pd.DataFrame:
+    """sc.pp.highly_variable_genes(adata, flavor="seurat", inplace=False, **kwargs). That
+    flavor expects log-scale values and undoes the log with expm1, which overflows to
+    infinity on values that aren't (a normalized but unlogged layer, say) and fails. So
+    when .X holds such values, or non-finite ones, it runs on a log1p'd copy instead."""
+    X = adata.X
+    values = X.data if sp.issparse(X) else np.asarray(X)
+    finite = bool(np.all(np.isfinite(values)))
+    if values.size and (not finite or np.max(values) > _MAX_LOG_VALUE):
+        X = X.copy() if sp.issparse(X) else np.array(values, dtype=np.float32)
+        fixed = X.data if sp.issparse(X) else X
+        if not finite:
+            np.nan_to_num(fixed, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+        if np.max(fixed, initial=0) > _MAX_LOG_VALUE:
+            np.log1p(np.clip(fixed, 0, None, out=fixed), out=fixed)
+        adata = ad.AnnData(X, var=pd.DataFrame(index=adata.var_names))
+    return sc.pp.highly_variable_genes(adata, flavor="seurat", inplace=False, **kwargs)
+
+
 def normalize_keeping_counts(adata, normalize_total: bool = True):
     """normalize_total (if `normalize_total`) + log1p on .X (whatever it holds), returning a copy of the values
     from before - kept so hexagonal bins can sum raw counts before normalizing
@@ -199,7 +222,7 @@ def _analysis_genes(adata, report=_no_report, gene_filter: GeneFilter | None = N
                 candidates = detected
         n_top = min(2000, int(candidates.sum()))
         report(f"Finding the {n_top:,} most variable genes")
-        hvg = sc.pp.highly_variable_genes(adata[:, candidates], n_top_genes=n_top, flavor="seurat", inplace=False)
+        hvg = seurat_hvg(adata[:, candidates], n_top_genes=n_top)
         hvg_mask = np.zeros(adata.n_vars, dtype=bool)
         hvg_mask[np.flatnonzero(candidates)] = hvg["highly_variable"].to_numpy(dtype=bool)
     if hvg_mask.sum() < 2:

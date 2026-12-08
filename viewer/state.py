@@ -521,7 +521,7 @@ class Dataset:
                     n_obs = adata.n_obs  # (not `n`: that's how many genes to return)
                     rows = np.sort(np.random.default_rng(0).choice(n_obs, min(n_obs, _HVG_SAMPLE), replace=False))
                     adata = self.log_counts(adata.X[rows])
-            hvg = sc.pp.highly_variable_genes(adata, flavor="seurat", inplace=False)
+            hvg = clustering.seurat_hvg(adata)
             dispersion = hvg["dispersions_norm"].to_numpy(dtype=float)
             ranked = np.argsort(-np.nan_to_num(dispersion, nan=-np.inf), kind="stable")
             self._variable_ranking = ranked[np.isfinite(dispersion[ranked])]
