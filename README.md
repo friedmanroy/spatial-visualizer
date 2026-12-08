@@ -89,12 +89,11 @@ color everything either by an obs field or by gene expression / gene-set (pathwa
   when the load page pooled spots into them (each spot gets its hexagon's value), else on the
   cells. In a Gene & Pathway channel (`PC1 (field)`...), positive and negative values get
   opposite colors.
-- **Cell-cycle scores** - opening the viewer also adds `S_score`, `G2M_score` and `phase`
-  (G1 / S / G2M), made like scVelo's `score_genes_cell_cycle` but with scanpy alone:
+- **Cell-cycle phase** - opening the viewer also adds `phase` (G1 / S / G2M), made like scVelo's `score_genes_cell_cycle` but with scanpy alone:
   `sc.tl.score_genes` of scVelo's S and G2/M marker genes (Tirosh et al. 2016, matched
-  case-insensitively), the phase being the higher score, or G1 when both are below 0. Scored on
-  the hexagons when spots were pooled into them, else on the cells; skipped when the file already
-  has these fields or has fewer than 5 markers of either phase (e.g. a gene panel without them).
+  case-insensitively), the phase being the higher score, or G1 when both are below 0 (the scores
+  themselves aren't kept as fields). Scored on the hexagons when spots were pooled into them, else
+  on the cells; skipped when the file already has `phase`, `S_score` or `G2M_score` or has fewer than 5 markers of either phase (e.g. a gene panel without them).
 - **Leiden clustering** - at load time or from the **Leiden clustering & cell types** panel,
   using scanpy's standard pipeline (HVGs, PCA, neighbors, `sc.tl.leiden`), on the hexagons
   when the load page pooled spots into them (every spot gets its hexagon's cluster), else on
@@ -347,7 +346,7 @@ viewer/
   colors.py                 palette assignment, RGB blending
   histogram.py               gene/pathway score distribution histograms
   pathways.py                pathways.json + custom pathway loading, score_genes scoring
-  cell_cycle.py              cell-cycle scores (scVelo's S / G2M genes, scanpy's score_genes) on load
+  cell_cycle.py              cell-cycle phase (scVelo's S / G2M genes, scanpy's score_genes) on load
   clustering.py              normalization check, PCA/neighbors, Leiden (per cell or per hex bin)
   hexbin.py                  hexagonal binning (huge samples, sub-cellular spots), hexagon filter
   hex_filter_controls.py     hexagon filter widgets

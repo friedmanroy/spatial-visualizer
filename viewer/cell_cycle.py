@@ -3,8 +3,9 @@ scanpy alone: scanpy's score_genes of the S-phase and G2/M marker genes (Tirosh 
 2016, as listed in scVelo), with as many control genes as the shorter list has genes; the
 phase is the higher-scoring of S and G2M, or G1 when both scores are below 0.
 
-Adds the fields S_score, G2M_score and phase. For data pooled into hexagons on load, the
-hexagons are scored (single spots are too sparse) and every spot gets its hexagon's scores.
+Adds the field phase (the scores themselves aren't kept as fields). For data pooled into
+hexagons on load, the hexagons are scored (single spots are too sparse) and every spot gets
+its hexagon's phase.
 """
 from __future__ import annotations
 
@@ -58,12 +59,8 @@ def marker_genes(dataset, genes: list[str]) -> list[str]:
     return out
 
 
-def has_scores(adata) -> bool:
-    return S_SCORE in adata.obs.columns and G2M_SCORE in adata.obs.columns
-
-
 def score_cell_cycle(dataset, report=_no_report) -> list[str]:
-    """Adds S_score, G2M_score and phase (returning their names). Raises ValueError if the
+    """Adds phase (returning its name in a list). Raises ValueError if the
     data has too few of the marker genes (e.g. a targeted panel without them)."""
     s_genes, g2m_genes = marker_genes(dataset, S_GENES), marker_genes(dataset, G2M_GENES)
     if min(len(s_genes), len(g2m_genes)) < MIN_GENES:
@@ -91,10 +88,7 @@ def score_cell_cycle(dataset, report=_no_report) -> list[str]:
     phase[np.maximum(s, g2m) < 0] = "G1"
     phase[~(np.isfinite(s) & np.isfinite(g2m))] = None
     adata = dataset.adata
-    for col in (S_SCORE, G2M_SCORE, PHASE):
-        dataset.remove_field(col)
-    adata.obs[S_SCORE], adata.obs[G2M_SCORE] = s, g2m
-    dataset.signed_fields.update((S_SCORE, G2M_SCORE))
+    dataset.remove_field(PHASE)
     adata.obs[PHASE] = pd.Categorical(phase, categories=PHASES)
     adata.uns[f"{PHASE}_colors"] = PHASE_COLORS
-    return [S_SCORE, G2M_SCORE, PHASE]
+    return [PHASE]
