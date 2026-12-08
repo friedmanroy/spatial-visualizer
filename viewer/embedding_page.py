@@ -14,13 +14,15 @@ from __future__ import annotations
 import asyncio
 import html
 import os
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
 import panel as pn
-from bokeh.events import Pan, PanEnd, PanStart, SelectionGeometry
-from bokeh.models import ColumnDataSource, CustomJS, LassoSelectTool, PanTool, WheelZoomTool
+from bokeh.events import Pan, PanEnd, PanStart, SelectionGeometry, Tap
+from bokeh.models import (Arrow, ColumnDataSource, CustomJS, LabelSet, LassoSelectTool, NormalHead,
+                          PanTool, WheelZoomTool)
 from bokeh.plotting import figure
 
 from . import clustering, de, embeddings, figure_export, hover
@@ -30,6 +32,7 @@ from .collapsible import Collapsible
 from .color_controls import HINT_STYLE, _SWATCH_CSS, _SWATCH_SIZE, ColorControls, keep_filled
 from .colors import GRAY_RGBA, default_categorical_palette
 from .figure_saving import add_coloring, figure_save_controls
+from .file_picker import ask_save_path
 from .group_de import GroupDEPanel
 from .h5ad_export import h5ad_save_controls
 from .version import print_exception
@@ -48,6 +51,11 @@ _COMPARISONS = {
 _START_YAW, _START_PITCH = 0.6, 0.35
 #: radians the 3-D view turns per screen pixel dragged
 _TURN_PER_PX = 0.01
+#: the 3-D view's orientation graphic (the X / Y / Z axes as turned now): its center's
+#: distance from the plot's bottom-left corner, its axes' length, and how near (all px) a
+#: click must be to turn the view back to face the X-Y plane
+_GIZMO_AT, _GIZMO_LEN, _GIZMO_HIT = 58, 28, 40
+_GIZMO_COLORS = ["#d62728", "#2ca02c", "#1f77b4"]  # X, Y, Z
 _MIN_COLORING_HEIGHT = 340
 _ALL_CELLS = "All cells"
 
@@ -189,6 +197,22 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
         title="UMAP / t-SNE parameters", collapsed=True, margin=(4, 5),
     )
     compute_status = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5))
+    tt_direction = pn.widgets.Select(name="Direction of the turn", options=list(figure_export.TURN_DIRECTIONS),
+                                     sizing_mode="stretch_width")
+    tt_seconds = pn.widgets.IntSlider(name="Speed: seconds per full turn", start=3, end=60, step=1, value=12,
+                                      sizing_mode="stretch_width")
+    tt_format = pn.widgets.Select(name="Format", options=list(figure_export.VIDEO_FORMATS), value="MP4", width=80)
+    tt_button = pn.widgets.Button(name="Save turntable video…", button_type="light", sizing_mode="stretch_width",
+                                  margin=(22, 5, 5, 5))
+    tt_status = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5))
+    turntable_card = Collapsible(
+        pn.pane.HTML("One full 360° turn of the cells, starting from the view shown now (colors and legend as "
+                     "<b>Save figure…</b>; selection outlines aren't drawn).",
+                     styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5)),
+        tt_direction, tt_seconds, pn.Row(tt_format, tt_button, sizing_mode="stretch_width", margin=0), tt_status,
+        title="Turntable video", collapsed=True, margin=(4, 5),
+    )
+    turntable_box = pn.Column(turntable_card, visible=False, sizing_mode="stretch_width", margin=0)  # in 3-D only
     header = pn.pane.HTML("", sizing_mode="stretch_width", margin=(6, 10, 0, 10),
                           styles={"font-size": "14px", "line-height": "1.5"})
 
@@ -197,6 +221,7 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
                  sizing_mode="stretch_both", toolbar_location="above")
     fig.toolbar.active_scroll = fig.select_one(WheelZoomTool)
     fig.grid.visible = False
+    fig.xaxis.visible = fig.yaxis.visible = False  # an embedding's axes and their values mean little
     pan_tool = fig.select_one(PanTool)
     zeros = np.zeros(n, dtype=np.float32)
     source = ColumnDataSource(data={"x": zeros, "y": zeros, "e0": zeros, "e1": zeros, "e2": zeros,
@@ -223,13 +248,35 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
     lasso = LassoSelectTool(renderers=[], description="Lasso: select cells")
     fig.add_tools(lasso)
 
-    params = ColumnDataSource(data={"yaw": [_START_YAW], "pitch": [_START_PITCH], "mode": ["pan"], "is3d": [0]})
-    js_args = {"params": params, "src": source}
+    # The 3-D view's angles; its tags say the drag mode and whether the view is 3-D (see sync_flags).
+    params = ColumnDataSource(data={"yaw": [_START_YAW], "pitch": [_START_PITCH]},
+                              tags=[{"mode": "pan", "is3d": 0}])
+
+    # The orientation graphic, in the bottom-left corner in 3-D (screen px; _PROJECT_JS turns it).
+    gizmo = ColumnDataSource(data={"x0": [float(_GIZMO_AT)] * 3, "y0": [float(_GIZMO_AT)] * 3,
+                                   "x1": [float(_GIZMO_AT)] * 3, "y1": [float(_GIZMO_AT)] * 3,
+                                   "lx": [float(_GIZMO_AT)] * 3, "ly": [float(_GIZMO_AT)] * 3,
+                                   "text": ["X", "Y", "Z"], "color": _GIZMO_COLORS})
+    gizmo_arrows = Arrow(x_start="x0", y_start="y0", x_end="x1", y_end="y1", source=gizmo,
+                         start_units="screen", end_units="screen", line_color="color", line_width=2.5,
+                         end=NormalHead(size=7, fill_color="color", line_color="color"), visible=False)
+    gizmo_labels = LabelSet(x="lx", y="ly", text="text", source=gizmo, x_units="screen", y_units="screen",
+                            text_color="color", text_font_size="12px", text_font_style="bold",
+                            text_align="center", text_baseline="middle", visible=False)
+    gizmo_hint = LabelSet(x="x", y="y", text="text", x_units="screen", y_units="screen", text_align="center",
+                          text_baseline="bottom", text_font_size="10px", text_color="#666666", visible=False,
+                          source=ColumnDataSource(data={"x": [float(_GIZMO_AT)], "y": [_GIZMO_AT - _GIZMO_HIT - 9.0],
+                                                        "text": ["click: face X-Y"]}))
+    gizmo_parts = [gizmo_arrows, gizmo_labels, gizmo_hint]
+    for part in gizmo_parts:
+        fig.add_layout(part)
+    js_args = {"params": params, "src": source, "gizmo": gizmo}
     params.js_on_change("data", CustomJS(args=js_args, code=_PROJECT_JS + "const p = params.data; "
                                                                           "project(p.yaw[0], p.pitch[0]);"))
     drag_args = {**js_args, "outlines": outline_renderers}
     for event, phase in ((PanStart, "start"), (Pan, "move"), (PanEnd, "end")):
         fig.js_on_event(event, CustomJS(args=drag_args, code=_PROJECT_JS + f'const PHASE = "{phase}";' + _DRAG_JS))
+    fig.js_on_event(Tap, CustomJS(args={"params": params, "fig": fig}, code=_GIZMO_TAP_JS))
 
     view = {"key": None, "points3": None}  # the embedding shown; its 3-D points in the unit cube
 
@@ -284,10 +331,11 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
                        **hover.empty_columns(n), **hover_cols}
         hover.set_meta(formatter, meta)
         bounds.data = {"x": [float(lo[0]), float(hi[0])], "y": [float(lo[1]), float(hi[1])]}
-        params.data = {**params.data, "is3d": [int(is3d())]}
-        fig.xaxis.visible = fig.yaxis.visible = not is3d()
-        fig.xaxis.axis_label = f"{key} {comp_x.value}"
-        fig.yaxis.axis_label = f"{key} {comp_y.value}"
+        queue_flags()
+        if is3d():
+            gizmo.data = _gizmo_data(params.data["yaw"][0], params.data["pitch"][0])
+        for part in gizmo_parts:
+            part.visible = is3d()
         selections_panel.refresh_outlines()
         refresh_header()
 
@@ -388,18 +436,22 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
         w.param.watch(on_view_change, "value")
 
     def on_dims(event):
-        comp_z.visible = event.new == "3D"
-        drag_mode.options = [_ROTATE, _PAN, _LASSO] if event.new == "3D" else [_PAN, _LASSO]
+        comp_z.visible = turntable_box.visible = event.new == "3D"
+        # Options and value together: dropping Rotate from the options while it's chosen would
+        # make Panel set the value to None, and the buttons could show the wrong one chosen.
         if event.new == "3D":
-            drag_mode.value = _ROTATE
-        elif drag_mode.value == _ROTATE:
-            drag_mode.value = _PAN
+            drag_mode.param.update(options=[_ROTATE, _PAN, _LASSO], value=_ROTATE)
+        else:
+            drag_mode.param.update(options=[_PAN, _LASSO],
+                                   value=_PAN if drag_mode.value == _ROTATE else drag_mode.value)
         on_view_change()
 
     dims.param.watch(on_dims, "value")
 
     def use_drag_mode(*events):
         mode = drag_mode.value
+        if mode is None:  # (briefly, while the options change)
+            return
         fig.toolbar.active_drag = {_ROTATE: None, _PAN: pan_tool, _LASSO: lasso}[mode]
         selections_panel.draw_toggle_state(mode == _LASSO)
         drag_hint.object = {
@@ -407,12 +459,31 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
             _PAN: "Dragging pans the view; the mouse wheel zooms.",
             _LASSO: "Drag around cells to select them (see <b>Selections</b> below).",
         }[mode]
-        with hold_params():
-            params.data = {**params.data, "mode": ["rotate" if mode == _ROTATE else "other"]}
+        queue_flags()
 
     drag_mode.param.watch(use_drag_mode, "value")
     selections_panel.on_draw_toggle = lambda on: setattr(drag_mode, "value", _LASSO if on else (
         _ROTATE if is3d() else _PAN))
+
+    flags_queued = {"on": False}
+
+    def sync_flags():
+        flags_queued["on"] = False
+        flags = [{"mode": "rotate" if drag_mode.value == _ROTATE else "other", "is3d": int(is3d())}]
+        if params.tags != flags:
+            params.tags = flags
+
+    def queue_flags():
+        """Sends the drag mode and whether the view is 3-D to the browser once, on the next
+        tick, after every handler of a click has run. Writing them from each handler (several
+        per click, e.g. 3D -> 2D) let the browser get the writes out of order and keep a stale
+        one: 2-D drawn as 3-D, or 3-D that wouldn't turn."""
+        doc = pn.state.curdoc
+        if doc is None or doc.session_context is None:  # (no server session: e.g. in tests)
+            sync_flags()
+        elif not flags_queued["on"]:
+            flags_queued["on"] = True
+            doc.add_next_tick_callback(sync_flags)
 
     params_sync = {"on": False}
 
@@ -635,7 +706,7 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
     embedding_card = Collapsible(
         embed_select, dims, pn.Row(comp_x, comp_y, comp_z, margin=0),
         pn.pane.HTML("<b>Dragging on the plot</b>", margin=(6, 5, 0, 5), styles={"font-size": "13px"}),
-        drag_mode, drag_hint, reset_btn,
+        drag_mode, drag_hint, reset_btn, turntable_box,
         pn.pane.HTML("<b>Compute</b>", margin=(6, 5, 0, 5), styles={"font-size": "13px"}),
         compute_on,
         pn.Row(pca_btn, umap_btn, tsne_btn, sizing_mode="stretch_width", margin=0),
@@ -669,15 +740,66 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
             return "The plot hasn't been drawn yet."
         x0, x1, y0, y1 = min(ends[:2]), max(ends[:2]), min(ends[2:]), max(ends[2:])
         data = source.data
-        x, y = np.asarray(data["x"], dtype=float), np.asarray(data["y"], dtype=float)
+        # Where the cells are drawn now: in 3-D, turned to the browser's last angles (the
+        # browser turns source's x / y itself, without sending them back).
+        xy = projected()
+        x, y = xy[:, 0], xy[:, 1]
         keep = np.isfinite(x) & np.isfinite(y) & (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
         px_per_unit = min(width / (x1 - x0), height / (y1 - y0))
         layer = figure_export.Layer(x[keep], y[keep], np.asarray(data["fill_color"])[keep], "Points",
                                     {"size": float(point_size.value), "px_per_unit": px_per_unit})
-        spec = figure_export.FigureSpec((x0, x1, y0, y1), [layer], alpha=opacity.value, y_down=False)
+        spec = figure_export.FigureSpec((x0, x1, y0, y1), [layer], alpha=opacity.value, y_down=False,
+                                        dark_expression=False)  # on white, as the tab shows the cells
         add_coloring(spec, controls, ds, [np.asarray(data["hv_code"])[keep]])
         spec.regions = selections_panel.figure_regions()
         return spec
+
+    def turntable_job():
+        """(spec, the cells' 3-D points, yaw, pitch) for a turntable video of the view shown
+        now - every cell, not only those in view, as turning brings others in - or a message."""
+        if view["key"] is None or not is3d() or view["points3"] is None:
+            return "Switch to 3D to save a turntable video."
+        spec = figure_spec()
+        if isinstance(spec, str):
+            return spec
+        pts = view["points3"]
+        finite = np.isfinite(pts).all(axis=1)
+        data = source.data
+        spec.layers = [figure_export.Layer(pts[finite, 0], pts[finite, 1], np.asarray(data["fill_color"])[finite],
+                                           "Points", spec.layers[0].props)]
+        spec.regions = []  # (outlines of a lasso drawn at one angle don't hold at others)
+        add_coloring(spec, controls, ds, [np.asarray(data["hv_code"])[finite]])
+        return spec, pts[finite].astype(np.float64), params.data["yaw"][0], params.data["pitch"][0]
+
+    async def on_turntable(event):
+        job = turntable_job()
+        if isinstance(job, str):
+            tt_status.object = html.escape(job)
+            return
+        spec, pts, yaw, pitch = job
+        fmt, direction = tt_format.value, tt_direction.value
+        extension, fps = figure_export.VIDEO_FORMATS[fmt], figure_export.VIDEO_FPS[fmt]
+        n_frames = max(2, round(tt_seconds.value * fps))
+        path = await ask_save_path(re.sub(r"[^\w.-]+", "_", figure_name() + "_turntable") + extension, busy)
+        if not path:
+            return
+        if not path.lower().endswith(extension):
+            path += extension
+
+        def work():
+            frames = figure_export.turntable_frames(spec, pts, yaw, pitch, direction, n_frames)
+            figure_export.save_turntable(frames, path, fmt, fps, report=busy.step, n_frames=n_frames)
+
+        try:
+            async with busy.show("Saving the turntable video...", f"{n_frames} frames, {path}"):
+                await asyncio.to_thread(work)
+        except Exception as exc:
+            print_exception()
+            tt_status.object = f"<b>Couldn't save the video:</b> {html.escape(str(exc))}"
+        else:
+            tt_status.object = f"Saved <code>{html.escape(path)}</code>"
+
+    tt_button.on_click(on_turntable)
 
     def figure_name() -> str:
         if controls.mode.value == "Field":
@@ -956,7 +1078,7 @@ class _SelectionsPanel:
 #: projection as embeddings.rotation.
 _PROJECT_JS = """
 function project(a, b) {
-    if (!params.data.is3d[0]) return;
+    if (!params.tags[0].is3d) return;
     const d = src.data, X = d.e0, Y = d.e1, Z = d.e2, x = d.x, y = d.y;
     const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
     for (let i = 0; i < X.length; i++) {
@@ -964,14 +1086,54 @@ function project(a, b) {
         y[i] = sb * sa * X[i] + cb * Y[i] - sb * ca * Z[i];
     }
     src.change.emit();
+    // The orientation graphic: where each of the X, Y, Z axes points now (as _gizmo_data).
+    const dirs = [[ca, sb * sa], [0, cb], [sa, -sb * ca]];
+    const g = {x0: [], y0: [], x1: [], y1: [], lx: [], ly: [], text: gizmo.data.text, color: gizmo.data.color};
+    for (const [u, v] of dirs) {
+        const len = Math.hypot(u, v);
+        g.x0.push(__AT__); g.y0.push(__AT__);
+        // An axis pointing (almost) at the viewer gets no arrow, only its label by the center.
+        const shown = len > 0.15, k = (__LEN__ + 9) / len;
+        g.x1.push(__AT__ + (shown ? u * __LEN__ : 0)); g.y1.push(__AT__ + (shown ? v * __LEN__ : 0));
+        g.lx.push(shown ? __AT__ + u * k : __AT__ - 9); g.ly.push(shown ? __AT__ + v * k : __AT__ - 9);
+    }
+    gizmo.data = g;
 }
-"""
+""".replace("__AT__", str(_GIZMO_AT)).replace("__LEN__", str(_GIZMO_LEN))
+
+def _gizmo_data(yaw: float, pitch: float) -> dict:
+    """The orientation graphic's data for these angles: what _PROJECT_JS makes in the browser."""
+    ca, sa, cb, sb = np.cos(yaw), np.sin(yaw), np.cos(pitch), np.sin(pitch)
+    out = {k: [] for k in ("x0", "y0", "x1", "y1", "lx", "ly")}
+    for u, v in ((ca, sb * sa), (0.0, cb), (sa, -sb * ca)):
+        length = float(np.hypot(u, v))
+        shown = length > 0.15  # an axis pointing (almost) at the viewer: only its label, at the center
+        out["x0"].append(float(_GIZMO_AT))
+        out["y0"].append(float(_GIZMO_AT))
+        out["x1"].append(float(_GIZMO_AT + (u * _GIZMO_LEN if shown else 0.0)))
+        out["y1"].append(float(_GIZMO_AT + (v * _GIZMO_LEN if shown else 0.0)))
+        k = (_GIZMO_LEN + 9) / length if shown else 0.0
+        out["lx"].append(float(_GIZMO_AT + u * k) if shown else _GIZMO_AT - 9.0)
+        out["ly"].append(float(_GIZMO_AT + v * k) if shown else _GIZMO_AT - 9.0)
+    return {**out, "text": ["X", "Y", "Z"], "color": _GIZMO_COLORS}
+
+
+#: A click on the orientation graphic turns the 3-D view back to face the X-Y plane.
+_GIZMO_TAP_JS = """
+const p = params.data;
+if (!params.tags[0].is3d) return;
+const xr = fig.x_range, yr = fig.y_range;
+const px = (cb_obj.x - xr.start) / (xr.end - xr.start) * fig.inner_width;
+const py = (cb_obj.y - yr.start) / (yr.end - yr.start) * fig.inner_height;
+if (Math.hypot(px - __AT__, py - __AT__) > __HIT__) return;
+params.data = {...p, yaw: [0], pitch: [0]};
+""".replace("__AT__", str(_GIZMO_AT)).replace("__HIT__", str(_GIZMO_HIT))
 
 #: A drag in the Rotate mode (PHASE: start / move / end): turns the points live (hiding the
 #: selection outlines meanwhile), and only sends the new angles to Python when the drag ends.
 _DRAG_JS = """
-const p = params.data;
-if (p.mode[0] !== "rotate" || !p.is3d[0]) return;
+const p = params.data, flags = params.tags[0];
+if (flags.mode !== "rotate" || !flags.is3d) return;
 const drags = window._svEmbedDrag || (window._svEmbedDrag = {});
 if (PHASE === "start") {
     drags[params.id] = {sx: cb_obj.sx, sy: cb_obj.sy, yaw: p.yaw[0], pitch: p.pitch[0], now: null};

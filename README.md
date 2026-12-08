@@ -17,7 +17,9 @@ color everything either by an obs field or by gene expression / gene-set (pathwa
   (raw counts in the chosen matrix are normalized as usual).
 - **Single cell tab** - the cells on any embedding in `obsm` (UMAP, PCA, t-SNE...), in 2-D or
   3-D: pick the embedding and which of its components go on each axis; in 3-D, drag to turn the
-  cells. **PCA**, **UMAP** and **t-SNE** buttons compute them (on the normalized expression's
+  cells - a small X / Y / Z graphic in the corner shows how they're turned, and clicking it turns
+  them back to face the X-Y plane; **Turntable video** saves one full turn from the view shown
+  (MP4 or GIF; left-right or top-bottom, at the seconds per turn chosen). **PCA**, **UMAP** and **t-SNE** buttons compute them (on the normalized expression's
   highly variable genes; UMAP and t-SNE from the PCA, the file's own `X_pca` if it has one), each
   with several components - PCA 50, UMAP and t-SNE 3 by default, so they can be shown in 2-D or
   3-D; **UMAP / t-SNE parameters** sets the number of components (t-SNE at most 3), the PCs used, UMAP's neighbors and `min_dist`, and

@@ -22,6 +22,7 @@ matplotlib.use("Agg")
 import numpy as np
 from matplotlib import patheffects
 from matplotlib.cm import ScalarMappable
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import PolyCollection
 from matplotlib.colors import BoundaryNorm, ListedColormap
 from matplotlib.figure import Figure
@@ -71,6 +72,8 @@ class FigureSpec:
     regions: list[tuple[str, str, list]] = field(default_factory=list)  # (name, color, [(xs, ys), ...])
     image: tuple[np.ndarray, float, float, float, float] | None = None  # (RGBA uint8, x, y, dw, dh)
     y_down: bool = True  # the y axis points down (spatial coordinates); False: up (embeddings)
+    #: the Gene & Pathway view on black, as the Spatial tab shows it; False: always on white
+    dark_expression: bool = True
 
 
 def unpack_colors(packed: np.ndarray) -> np.ndarray:
@@ -203,12 +206,21 @@ def _label_offsets(ax, labels: list[tuple[float, float, str]]) -> list[float]:
 
 def render(spec: FigureSpec, path: str, fmt: str):
     """Draws `spec` and saves it to `path` as `fmt` ("png", "pdf" or "jpeg")."""
-    x0, x1, y0, y1 = cropped_box(spec.box, spec.layers)
+    fig, background, _ = _draw(spec)
+    fig.savefig(path, format=fmt, dpi=DPI, bbox_inches="tight", pad_inches=0.1, facecolor=background)
+
+
+def _draw(spec: FigureSpec, crop: bool = True):
+    """(matplotlib Figure of `spec`, its background color, the scatter of its first "Points"
+    layer or None). `crop`: shrink the view to the markers (cropped_box)."""
+    x0, x1, y0, y1 = cropped_box(spec.box, spec.layers) if crop else spec.box
     w, h = x1 - x0, y1 - y0
     size = ((FIGURE_SHORT_SIDE * w / h, FIGURE_SHORT_SIDE) if w >= h
             else (FIGURE_SHORT_SIDE, FIGURE_SHORT_SIDE * h / w))
-    background = "black" if spec.expression else "white"
-    text_color = "white" if spec.expression else "black"
+    dark = spec.expression and spec.dark_expression
+    background = "black" if dark else "white"
+    text_color = "white" if dark else "black"
+    points = None
     with matplotlib.rc_context({"font.size": FONT_SIZE, "axes.grid": False}):
         fig = Figure(figsize=size, facecolor=background)
         ax = fig.add_axes((0, 0, 1, 1))
@@ -225,13 +237,15 @@ def render(spec: FigureSpec, path: str, fmt: str):
                 # As big next to the view as on screen: the map's short side is FIGURE_SHORT_SIDE inches.
                 pt_per_unit = FIGURE_SHORT_SIDE * 72 / min(w, h)
                 diameter = float(layer.props["size"]) * pt_per_unit / float(layer.props["px_per_unit"])
-                ax.scatter(layer.x, layer.y, s=diameter ** 2, c=rgba, marker="o", linewidths=0, zorder=1,
-                           rasterized=True)
+                drawn = ax.scatter(layer.x, layer.y, s=diameter ** 2, c=rgba, marker="o", linewidths=0, zorder=1,
+                                   rasterized=True)
+                if points is None:
+                    points = drawn
                 continue
             # Cells are rasterized in a PDF (vector text and lines stay sharp, the file stays small).
             ax.add_collection(PolyCollection(_marker_vertices(layer), facecolors=rgba, edgecolors="none",
                                              linewidths=0, antialiaseds=False, zorder=1, rasterized=True))
-        _draw_regions(ax, spec.regions, halo="white" if spec.expression else "black", y_down=spec.y_down)
+        _draw_regions(ax, spec.regions, halo="white" if dark else "black", y_down=spec.y_down)
 
         ax.set_xlim(x0, x1)
         ax.set_ylim(*((y1, y0) if spec.y_down else (y0, y1)))  # as in the viewer
@@ -260,4 +274,121 @@ def render(spec: FigureSpec, path: str, fmt: str):
             bar.ax.tick_params(labelsize=FONT_SIZE, colors=text_color)
             bar.outline.set_visible(False)
             bar.set_label(name, fontsize=FONT_SIZE, color=text_color)
-        fig.savefig(path, format=fmt, dpi=DPI, bbox_inches="tight", pad_inches=0.1, facecolor=background)
+    return fig, background, points
+
+
+# -- turntable videos (the Single cell tab's 3-D view) ------------------------------------
+
+#: video file formats offered (label -> extension)
+VIDEO_FORMATS = {"MP4": ".mp4", "GIF": ".gif"}
+#: frames per second of each video format (GIFs: fewer, as each frame is stored whole)
+VIDEO_FPS = {"MP4": 30, "GIF": 15}
+#: video resolution (the map's short side is FIGURE_SHORT_SIDE inches)
+VIDEO_DPI = 120
+#: turntable directions: (label, screen axis turned around, sign). Turning around the
+#: vertical axis, the front of the cells moves right (+1) or left (-1); around the
+#: horizontal axis, it moves down (+1) or up (-1).
+TURN_DIRECTIONS = {
+    "Left to right (vertical axis)": ("vertical", 1),
+    "Right to left (vertical axis)": ("vertical", -1),
+    "Top to bottom (horizontal axis)": ("horizontal", 1),
+    "Bottom to top (horizontal axis)": ("horizontal", -1),
+}
+
+
+def view_matrix(yaw: float, pitch: float) -> np.ndarray:
+    """(3, 3) rotation of the 3-D view: rows are the screen's x (right), y (up) and z
+    (toward the viewer) - the first two as embeddings.rotation / the browser's _PROJECT_JS."""
+    ca, sa, cb, sb = np.cos(yaw), np.sin(yaw), np.cos(pitch), np.sin(pitch)
+    return np.array([[ca, 0.0, sa],
+                     [sb * sa, cb, -sb * ca],
+                     [-sa * cb, sb, ca * cb]])
+
+
+def _screen_turn(axis: str, theta: float) -> np.ndarray:
+    c, s = np.cos(theta), np.sin(theta)
+    if axis == "vertical":  # x toward z: the front (+z) moves right for theta > 0
+        return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])  # the front moves down for theta > 0
+
+
+def _fit_canvas(fig, pad: float = 0.1):
+    """Grows the figure so its canvas holds everything drawn outside it (legend, colorbar,
+    channel names - savefig's bbox_inches="tight" without changing size frame to frame)."""
+    fig.canvas.draw()
+    bbox = fig.get_tightbbox(fig.canvas.get_renderer()).padded(pad)
+    old_w, old_h = fig.get_size_inches()
+    positions = [ax.get_position() for ax in fig.axes]
+    fig.set_size_inches(bbox.width, bbox.height)
+    for ax, pos in zip(fig.axes, positions):
+        ax.set_position(((pos.x0 * old_w - bbox.x0) / bbox.width, (pos.y0 * old_h - bbox.y0) / bbox.height,
+                         pos.width * old_w / bbox.width, pos.height * old_h / bbox.height))
+
+
+def turntable_frames(spec: FigureSpec, points3: np.ndarray, yaw: float, pitch: float, direction: str,
+                     n_frames: int, dpi: int = VIDEO_DPI):
+    """Yields `n_frames` RGB frames (h, w, 3 uint8, even sides) of one full turn of the 3-D
+    points `points3` (n, 3; spec's single "Points" layer colors them, in the same order),
+    starting from the view at (yaw, pitch) and turning around the screen axis `direction`
+    (TURN_DIRECTIONS) - nearer cells drawn over farther ones. spec.box stays the frame."""
+    axis, sign = TURN_DIRECTIONS[direction]
+    start = view_matrix(yaw, pitch)
+    layer = spec.layers[0]
+    rgba = np.c_[unpack_colors(layer.colors), np.full(len(layer.x), spec.alpha)]
+    fig, _, points = _draw(spec, crop=False)
+    if points is None:
+        raise ValueError("The figure has no points to turn.")
+    FigureCanvasAgg(fig)  # (draws into a pixel buffer each frame is read from)
+    fig.set_dpi(dpi)
+    _fit_canvas(fig)
+    for k in range(n_frames):
+        turned = points3 @ (_screen_turn(axis, sign * 2 * np.pi * k / n_frames) @ start).T
+        order = np.argsort(turned[:, 2], kind="stable")  # far to near
+        points.set_offsets(turned[order, :2])
+        points.set_facecolors(rgba[order])
+        fig.canvas.draw()
+        frame = np.asarray(fig.canvas.buffer_rgba())[..., :3]
+        h, w = frame.shape[0] // 2 * 2, frame.shape[1] // 2 * 2  # (MP4 encoders want even sides)
+        yield np.ascontiguousarray(frame[:h, :w])
+
+
+def save_turntable(frames, path: str, fmt: str, fps: int, report=None, n_frames: int | None = None):
+    """Writes the RGB `frames` to `path`: "MP4" with OpenCV (H.264 where this OpenCV build
+    has it, else MPEG-4), "GIF" with Pillow, looping. `report(text)` hears the progress."""
+    def progress(k):
+        if report is not None and n_frames and (k % 10 == 0 or k == n_frames):
+            report(f"Drawing frame {k} of {n_frames}")
+
+    if fmt == "GIF":
+        from PIL import Image
+        images = []
+        for k, frame in enumerate(frames, 1):
+            images.append(Image.fromarray(frame).quantize(colors=256, method=Image.Quantize.MEDIANCUT))
+            progress(k)
+        if not images:
+            raise ValueError("No frames to save.")
+        images[0].save(path, save_all=True, append_images=images[1:], duration=round(1000 / fps), loop=0,
+                       optimize=False, disposal=1)
+        return
+    try:
+        import cv2
+    except ImportError:
+        raise RuntimeError("Saving MP4 needs OpenCV (opencv-python-headless), which isn't installed here - "
+                           "start the app with its launcher to install it, or save a GIF.") from None
+    writer = None
+    try:
+        for k, frame in enumerate(frames, 1):
+            if writer is None:
+                h, w = frame.shape[:2]
+                for codec in ("avc1", "mp4v"):
+                    writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*codec), fps, (w, h))
+                    if writer.isOpened():
+                        break
+                    writer.release()
+                else:
+                    raise RuntimeError("OpenCV couldn't open an MP4 encoder.")
+            writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+            progress(k)
+    finally:
+        if writer is not None:
+            writer.release()
