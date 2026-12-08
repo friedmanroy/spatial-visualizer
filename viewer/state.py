@@ -21,6 +21,7 @@ from . import hexbin
 from . import sample_grid
 from . import seurat
 from . import spatial_plot
+from . import xenium
 
 #: how many recent top-genes results Dataset.top_genes keeps
 _TOP_GENES_CACHE_SIZE = 8
@@ -46,8 +47,10 @@ X_LAYER = "adata.X"
 
 
 def read_viewer_file(path: str, layer: str | None = None):
-    """The AnnData the viewer works on, from an .h5ad file or a Seurat object saved as .rds;
-    with `layer`, .X is that layer of the .h5ad instead."""
+    """The AnnData the viewer works on, from an .h5ad file, a Seurat object saved as .rds or a
+    Xenium output folder (xenium.read_xenium); with `layer`, .X is that layer of the .h5ad instead."""
+    if xenium.is_xenium(path):
+        return xenium.read_xenium(path)
     return seurat.read_seurat_rds(path) if seurat.is_rds(path) else read_viewer_h5ad(path, layer)
 
 
@@ -86,8 +89,8 @@ def read_viewer_h5ad(path: str, layer: str | None = None):
 
 
 def h5ad_layers(path: str) -> list[str]:
-    """The names of an .h5ad's layers (none for an .rds, or if they can't be listed)."""
-    if seurat.is_rds(path):
+    """The names of an .h5ad's layers (none for an .rds or a Xenium folder, or if they can't be listed)."""
+    if seurat.is_rds(path) or xenium.is_xenium(path):
         return []
     try:
         with h5py.File(path, "r") as f:

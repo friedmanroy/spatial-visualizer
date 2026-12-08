@@ -15,6 +15,14 @@ color everything either by an obs field or by gene expression / gene-set (pathwa
   `obsm['spatial']` everywhere. **Gene expression from** picks `adata.X` or any of the file's
   layers - for coloring, normalizing, clustering, cell typing and differential expression alike
   (raw counts in the chosen matrix are normalized as usual).
+- **Xenium** - open a 10x Xenium output folder (type its path, or pick its `experiment.xenium`):
+  its segmented cells, with their counts per gene, are analysed like any other cells (with
+  Xenium's own graph clusters and UMAP if the run has them). Under **Display settings** the
+  Spatial tab also shows the run's **morphology image** (any of its stains; a coarse copy
+  zoomed out, a sharper level read for the view as you zoom in), the **cell / nucleus
+  outlines** once few enough cells are in view, and the **transcripts** - of the genes in the
+  Gene view's channels in their colors, or all of them - once few enough are in view. The
+  transcripts are indexed into the cache folder the first time the folder is opened.
 - **Single cell tab** - the cells on any embedding in `obsm` (UMAP, PCA, t-SNE...), in 2-D or
   3-D: pick the embedding and which of its components go on each axis; in 3-D, drag to turn the
   cells - a small X / Y / Z graphic in the corner shows how they're turned, and clicking it turns

@@ -1,4 +1,4 @@
-"""Landing page: loads the spatial .h5ad / .rds, then walks through the steps before the
+"""Landing page: loads the spatial .h5ad / .rds / Xenium output folder, then walks through the steps before the
 main viewer opens - samples, pooling huge samples' spots into hexagons, normalizing,
 optional Leiden clustering and optional cell typing.
 
@@ -18,7 +18,7 @@ import os
 import numpy as np
 import panel as pn
 
-from . import cell_cycle, clustering, embeddings, hexbin, prepool, windows
+from . import cell_cycle, clustering, embeddings, hexbin, prepool, windows, xenium
 from . import pathways as pathways_mod
 from .cache import ColorCache
 from .color_controls import HINT_STYLE, keep_filled
@@ -55,7 +55,7 @@ def _step(title: str, *objects) -> pn.Column:
 def build_landing(state, on_ready) -> pn.viewable.Viewable:
     busy = state.busy
     typing = state.celltyping
-    path_input, _, path_picker = build_path_picker("Spatial .h5ad or Seurat .rds path", busy=busy,
+    path_input, _, path_picker = build_path_picker("Spatial .h5ad, Seurat .rds or Xenium output folder path", busy=busy,
                                                    file_pattern=DATA_FILE_PATTERN)
     load_btn = pn.widgets.Button(name="Load", button_type="primary", width=100)
     status = pn.pane.Markdown("")
@@ -282,6 +282,12 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         if not os.path.exists(path):
             status.object = f"**File not found:** `{path}`"
             return
+        if xenium.is_xenium(path):  # the folder, also when its experiment.xenium was picked
+            path = xenium.xenium_dir(path)
+        elif os.path.isdir(path):
+            status.object = (f"**Not a Xenium output folder:** `{path}` has no `{xenium.EXPERIMENT_FILE}`. "
+                             "Other data is opened as a file.")
+            return
         steps.visible = pool_step.visible = False
         holder.update(header=None, spatial_key=None, layer=None, file_spatial=None, adata=None, key_chosen=False,
                       rds_X=None)
@@ -292,6 +298,12 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
 
     async def _load(path: str):
         try:
+            if xenium.is_xenium(path):
+                busy.step("Reading the Xenium output folder")
+                adata = await asyncio.to_thread(xenium.read_xenium, path, busy.step)
+                raw = await asyncio.to_thread(clustering.looks_like_raw_counts, adata)
+                await open_data(path, adata, raw)
+                return
             n_spots = prepool.count_spots(path)
             if n_spots is not None and n_spots > prepool.PREPOOL_THRESHOLD:
                 busy.step(f"Reading everything but the expression of the {n_spots:,} spots")
@@ -616,7 +628,9 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         pn.Row(pn.pane.Markdown("# Spatial Transcriptomics Visualizer", margin=(0, 10)), window_btn, margin=0),
         window_status,
         "Enter the path to an AnnData `.h5ad` file - spatial (coordinates in an `adata.obsm` entry, "
-        "e.g. `obsm['spatial']`) or single-cell - or a Seurat object (v4 or v5) saved with `saveRDS` as `.rds`.",
+        "e.g. `obsm['spatial']`) or single-cell - a Seurat object (v4 or v5) saved with `saveRDS` as `.rds`, "
+        "or a Xenium output folder (or its `experiment.xenium` file): its segmented cells, with their outlines, "
+        "transcripts and morphology image on the Spatial tab.",
         pn.Column(path_picker, load_btn, status, width=680, margin=0),
         pool_step,
         steps,

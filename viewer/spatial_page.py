@@ -12,6 +12,7 @@ from bokeh.events import RangesUpdate, Tap
 from bokeh.models import BooleanFilter, CDSView, ColumnDataSource, CustomJS
 
 from . import add_samples, alignment, background, clustering, figure_export, hexbin, hover, spatial_plot
+from . import xenium, xenium_layers
 from .file_picker import DATA_FILE_PATTERN, build_path_picker
 from .state import ALL_SAMPLES, top_k_per_row
 from .collapsible import Collapsible
@@ -592,6 +593,8 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         with pn.io.hold():
             update_top_genes(box)
             update_detail(box)
+            if xen is not None:
+                xen.update(box)
             refresh_count()
 
     fig.on_event(RangesUpdate, on_ranges_update)
@@ -668,6 +671,8 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         if detail["top_genes"]:
             lines.append(gray.format("Most expressed in view: "
                                      + ", ".join(f"<b>{html.escape(g)}</b>" for g in detail["top_genes"])))
+        if xen is not None and (xen_note := xen.note()):
+            lines.append(gray.format("Xenium: " + html.escape(xen_note)))
         if regions_line := regions_panel.header_html():
             lines.append(regions_line)
         plot_header.object = "<br>".join(lines)
@@ -718,6 +723,9 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         update_background()
         update_count(colors, idx, binning)
         update_detail(view_box(), force=True)
+        if xen is not None:
+            xen.update(view_box(), force=True)
+            refresh_count()
 
     def recolor_only():
         idx, _, _, binning = get_display(sample_select.value)
@@ -732,6 +740,8 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         fill_top_genes("main", source, hover_formatter, hover_meta, idx, binning)
         update_background()
         detail["shown"] = colors
+        if xen is not None:
+            xen.refresh_transcripts()
         update_count(colors, idx, binning)
         if detail["items"] is not None:
             draw_detail()
@@ -746,6 +756,17 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
             controls.mode.value = "Gene & Pathway"
             controls.expr_mode.value = "Gene"
             controls.set_genes(genes)
+
+    # Data read from a Xenium output folder: its morphology image, segmentation outlines and
+    # transcripts, drawn for the view (before the regions, so their outlines stay on top).
+    xenium_run = xenium.run_for(dataset)
+    xen = None if xenium_run is None else xenium_layers.XeniumLayers(
+        fig, dataset, xenium_run, get_sample=lambda: sample_select.value, get_box=view_box,
+        view_budget=lambda: view_max.value,
+        channel_genes=lambda: ([(label, w["gene"].value.strip()) for label, w in controls.channel_widgets.items()]
+                               if controls.in_gene_view() else []),
+        on_note=lambda: refresh_count(),
+    )
 
     # Lasso-drawn regions; recoloring after a change grays out cells outside them if asked.
     regions_panel = RegionsPanel(
@@ -963,6 +984,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     display_card = Collapsible(
         bin_toggle, bin_hint, bin_width, bin_width_note, detail_toggle, view_max, marker_shape, marker_scale, cell_opacity,
         hide_zero, hide_zero_hint, bg_select, bg_orientation,
+        *([xen.layout] if xen is not None else []),
         title="Display settings", collapsed=True,
     )
 
@@ -1221,6 +1243,8 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
             d = bg_source.data
             spec.image = (img.view(np.uint8).reshape(*img.shape, 4),
                           float(d["x"][0]), float(d["y"][0]), float(d["dw"][0]), float(d["dh"][0]))
+        elif xen is not None and (xen_image := xen.figure_image()) is not None:
+            spec.image = xen_image
         return spec
 
     def figure_name() -> str:

@@ -26,8 +26,9 @@ import panel as pn
 from . import cache
 from .version import print_exception
 
-#: what the data file pickers offer: AnnData, or a Seurat object saved with saveRDS
-DATA_FILE_PATTERN = "*.h5ad *.rds"
+#: what the data file pickers offer: AnnData, a Seurat object saved with saveRDS, or a
+#: Xenium output folder's experiment.xenium (standing for the folder)
+DATA_FILE_PATTERN = "*.h5ad *.rds *.xenium"
 
 # Fallback for non-macOS: plain Tk dialog, in its own process so it owns its main thread.
 _TK_SCRIPT = r"""
