@@ -4,6 +4,9 @@ view (plus a margin around it, so small pans need nothing new) once it has settl
 
 - The image: a whole-slide copy from a coarse pyramid level is always under the cells; zoomed
   in, the finest level the screen can show is read for the view and drawn over it.
+- Filled cells: each segmented cell filled with its color (as its dot would be), drawn as an
+  image of the cells - a whole-sample one, and zoomed in a sharper one of the view - so it
+  costs the same however many cells there are. The dots are then hidden (kept for the tooltip).
 - Outlines: drawn while at most outline_max() cells are in view (one line, broken between
   polygons, so tens of thousands of them stay quick).
 - Transcripts: those of the genes in the Gene view's channels, in the channel's color, or all
@@ -28,7 +31,7 @@ from .state import ALL_SAMPLES
 #: outline choices
 OUTLINES_CELLS, OUTLINES_BOTH, OUTLINES_NUCLEI, OUTLINES_NONE = "Cells", "Cells and nuclei", "Nuclei", "None"
 #: transcript choices
-TX_CHANNELS, TX_ALL, TX_NONE = "Of the genes in the Gene channels", "All genes", "None"
+TX_CHANNELS, TX_ALL, TX_NONE = "Of the colored genes (all genes if none)", "All genes", "None"
 #: the Gene view's channels' transcript colors (as the channels' own)
 _CHANNEL_DOT_COLORS = {"R": "#ff2a2a", "G": "#22dd22", "B": "#3377ff"}
 #: each stain's color when several are shown together (one alone is shown in gray)
@@ -42,23 +45,45 @@ _DETAIL_MAX_SIDE = 4096
 _IMAGE_OVERSAMPLE = 1.5
 #: what's read for the layers: the view plus this fraction of its size on each side
 _MARGIN = 0.25
+#: the whole-sample image of the filled cells: px on its longest side
+_FILL_OVERVIEW_SIDE = 2048
 #: outlines are drawn for cells within this many microns of the view (a cell's centroid can
 #: be outside it while its outline reaches in)
 _CELL_REACH = 30.0
 
 
 class XeniumLayers:
-    def __init__(self, fig, dataset, run, get_sample, get_box, view_budget, channel_genes, on_note):
+    def __init__(self, fig, dataset, run, get_sample, get_box, view_budget, channel_genes, on_note,
+                 on_cells_hidden=None, get_cell_colors=None):
         """`channel_genes()`: [(channel label, gene name)] of the Gene view's channels (empty
-        outside it); `on_note()`: called when note() changed after a background step."""
+        outside it); `on_note()`: called when note() changed after a background step;
+        `on_cells_hidden(hidden)`: called when the cell markers should be hidden (zoomed in to
+        the transcripts, which then stand for the cells with the outlines) or shown again;
+        `get_cell_colors()`: (the sample's cell rows, their packed colors as drawn - 0 for a
+        cell left out) for filling the segmented cells."""
+        self.get_cell_colors = get_cell_colors
+        self.on_cells_hidden = on_cells_hidden or (lambda hidden: None)
+        self.cells_hidden = False
+        self._n_cells_view = 0
         self.fig, self.dataset, self.run = fig, dataset, run
         self.get_sample, self.get_box = get_sample, get_box
         self.view_budget, self.channel_genes, self.on_note = view_budget, channel_genes, on_note
         empty_img = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
         self.lo_src = ColumnDataSource(data=dict(empty_img))
         self.hi_src = ColumnDataSource(data=dict(empty_img))
-        fig.image_rgba(image="image", x="x", y="y", dw="dw", dh="dh", source=self.lo_src, level="image")
-        fig.image_rgba(image="image", x="x", y="y", dw="dw", dh="dh", source=self.hi_src, level="image")
+        self.images = [
+            fig.image_rgba(image="image", x="x", y="y", dw="dw", dh="dh", source=src, level="image")
+            for src in (self.lo_src, self.hi_src)
+        ]
+        # The filled cells: over the morphology image, under the outlines and transcripts.
+        self.fill_lo_src = ColumnDataSource(data=dict(empty_img))
+        self.fill_hi_src = ColumnDataSource(data=dict(empty_img))
+        self.fill_images = [
+            fig.image_rgba(image="image", x="x", y="y", dw="dw", dh="dh", source=src, level="image")
+            for src in (self.fill_lo_src, self.fill_hi_src)
+        ]
+        self._fill = {"lut": None, "over": None, "detail": None}  # see _update_fill
+        self.tx_level = False
         self.cell_src = ColumnDataSource(data=_empty_line())
         self.nuc_src = ColumnDataSource(data=_empty_line())
         self.cell_lines = fig.line("x", "y", source=self.cell_src, line_color="#222222", line_width=1,
@@ -80,6 +105,8 @@ class XeniumLayers:
         )
         self.brightness = pn.widgets.FloatSlider(name="Image brightness", start=0.25, end=4.0, step=0.05,
                                                  value=1.0, sizing_mode="stretch_width", visible=False)
+        self.image_opacity = pn.widgets.FloatSlider(name="Image opacity", start=0.0, end=1.0, step=0.05,
+                                                    value=1.0, sizing_mode="stretch_width", visible=False)
         has_cells = run.has("cell_boundaries.parquet")
         has_nuclei = run.has("nucleus_boundaries.parquet")
         outline_options = ([OUTLINES_CELLS] if has_cells else []) + (
@@ -92,36 +119,56 @@ class XeniumLayers:
                         "cells are in view.",
         )
         self.outline_color = pn.widgets.ColorPicker(name="Outline color", value="#222222", width=110)
+        self.fill_cells = pn.widgets.Checkbox(
+            name="Fill the segmented cells (instead of dots)", value=has_cells and get_cell_colors is not None,
+            disabled=not has_cells or get_cell_colors is None, margin=(8, 5, 0, 5),
+        )
+        self.fill_hint = pn.pane.HTML(
+            "Each cell's segmented area in its color, at every zoom level. Cell opacity applies; the cell "
+            "shape and size don't.", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 25),
+        )
         has_tx = run.has("transcripts.parquet")
         self.tx_mode = pn.widgets.Select(
             name="Transcripts (when zoomed in)", options=[TX_CHANNELS, TX_ALL, TX_NONE] if has_tx else [TX_NONE],
             value=TX_CHANNELS if has_tx else TX_NONE, sizing_mode="stretch_width",
             description="Each transcript (quality score 20 or more) as a dot where it was read: those of the "
-                        "genes colored in the Gene view, in their channel's color, or all of them in black. "
-                        "Drawn once at most 'Objects in view at most' of them are in view.",
+                        "genes colored in the Gene view, in their channel's color - or, with no gene colored "
+                        "(e.g. coloring by a field), all of them in black. Drawn once at most 'Objects in view "
+                        "at most' of them are in view.",
         )
         self.tx_size = pn.widgets.IntSlider(name="Transcript dot size (px)", start=1, end=10, value=3,
                                             sizing_mode="stretch_width")
+        self.hide_cells = pn.widgets.Checkbox(
+            name="Hide the cell dots where transcripts are shown", value=True, margin=(8, 5, 0, 5),
+        )
+        self.hide_cells_hint = pn.pane.HTML(
+            "Zoomed in to the transcripts (and outlines), the cells' dots are left out so they don't cover them.",
+            styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 25),
+        )
         self.hint = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 5))
         info = run.folder.rstrip("/").split("/")[-1]
         self.layout = pn.Column(
             pn.pane.HTML(f"<b>Xenium</b> <span style='color:#777'>({html.escape(info)})</span>",
                          margin=(10, 5, 0, 5), sizing_mode="stretch_width"),
-            self.image_select, self.brightness,
+            self.fill_cells, self.fill_hint,
+            self.image_select, self.brightness, self.image_opacity,
             pn.Row(self.outline_mode, self.outline_color, sizing_mode="stretch_width", margin=0),
-            self.tx_mode, self.tx_size, self.hint,
+            self.tx_mode, self.tx_size, self.hide_cells, self.hide_cells_hint, self.hint,
             sizing_mode="stretch_width", margin=0,
         )
 
         self._notes = {"image": "", "outlines": "", "transcripts": ""}
         self._covered = {"outlines": None, "transcripts": None, "image": None}  # (key, box) drawn
-        self._tokens = {"transcripts": 0, "image": 0, "overview": 0}
+        self._tokens = {"transcripts": 0, "image": 0, "overview": 0, "fill_over": 0, "fill_detail": 0}
         self.image_select.param.watch(self._on_image_change, "value")
         self.brightness.param.watch(self._on_image_change, "value")
+        self.image_opacity.param.watch(self._on_image_opacity, "value")
         self.outline_mode.param.watch(lambda e: self.update(force=True), "value")
         self.outline_color.param.watch(self._on_outline_color, "value")
         self.tx_mode.param.watch(lambda e: self.update(force=True), "value")
         self.tx_size.param.watch(lambda e: setattr(self.tx_dots.glyph, "size", e.new), "value")
+        self.hide_cells.param.watch(lambda e: self._sync_cells_hidden(), "value")
+        self.fill_cells.param.watch(self._on_fill_toggle, "value")
         self._on_outline_color(None)
         self._update_hint()
 
@@ -134,10 +181,40 @@ class XeniumLayers:
         if box is None or not self._usable(sample):
             self._clear_all()
             return
+        self._n_cells_view = int(np.count_nonzero(_in_box(self.dataset.sample_coords(sample), box)))
         self._update_outlines(sample, box, force)
         self._update_transcripts(box, force)
         self._update_image(box, force)
+        self._update_fill(sample, box)
         self._update_hint()
+        self._sync_cells_hidden()
+
+    def _sync_cells_hidden(self):
+        """Hides the cell markers while the filled cells stand for them, or while zoomed in to
+        the transcripts (outline level) - where the filled cells are hidden too - else shows them."""
+        self.tx_level = bool(self.hide_cells.value and len(self.tx_src.data["x"]) > 0
+                             and self._n_cells_view <= self._outline_max())
+        filled = self._fill["over"] is not None and self._fill_active(self.get_sample())
+        for r in self.fill_images:
+            r.visible = not self.tx_level
+        hidden = self.tx_level or filled
+        if hidden != self.cells_hidden:
+            self.cells_hidden = hidden
+            self.on_cells_hidden(hidden)
+
+    def recolor_cells(self):
+        """The cells' colors changed: refills the segmented cells with them."""
+        if self.get_cell_colors is None or not self._fill_active(self.get_sample()):
+            return
+        self._build_lut()
+        for name, src in (("over", self.fill_lo_src), ("detail", self.fill_hi_src)):
+            part = self._fill[name]
+            if part is not None:
+                src.data = {**src.data, "image": [self._colored(part["label"])]}
+
+    def set_fill_alpha(self, alpha: float):
+        for r in self.fill_images:
+            r.glyph.global_alpha = alpha
 
     def refresh_transcripts(self):
         """The colored genes may have changed (a recolor)."""
@@ -145,10 +222,13 @@ class XeniumLayers:
         if box is not None and self._usable(self.get_sample()):
             self._update_transcripts(box, force=False)
             self._update_hint()
+            self._sync_cells_hidden()
 
     def note(self) -> str:
         """One line for the plot's header: what the Xenium layers show."""
         parts = [n for n in (self._notes["outlines"], self._notes["transcripts"], self._notes["image"]) if n]
+        if self.tx_level:
+            parts.append("cells hidden under the transcripts (zoom out to see them)")
         return " · ".join(parts)
 
     def figure_image(self):
@@ -176,12 +256,121 @@ class XeniumLayers:
         self._set_lines(_empty_line(), _empty_line())
         if len(self.tx_src.data["x"]):
             self.tx_src.data = {"x": np.zeros(0, np.float32), "y": np.zeros(0, np.float32), "c": np.zeros(0, np.uint32)}
-        for src in (self.lo_src, self.hi_src):
+        for src in (self.lo_src, self.hi_src, self.fill_lo_src, self.fill_hi_src):
             if len(src.data["image"]):
                 src.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
+        self._fill["over"] = self._fill["detail"] = None
+        self._sync_cells_hidden()
+
+    # -- the filled cells -----------------------------------------------------------------------
+
+    def _fill_active(self, sample) -> bool:
+        return bool(self.fill_cells.value and self.get_cell_colors is not None and self._usable(sample))
+
+    def _on_fill_toggle(self, event):
+        if not event.new:
+            for k in ("fill_over", "fill_detail"):
+                self._tokens[k] += 1
+            self._fill["over"] = self._fill["detail"] = None
+            for src in (self.fill_lo_src, self.fill_hi_src):
+                src.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
+            self._sync_cells_hidden()
+        else:
+            self.update(force=True)
+
+    def _build_lut(self):
+        """Packed RGBA (image byte order) per cell row + 1; 0 (transparent) for cells not drawn."""
+        idx, colors = self.get_cell_colors()
+        lut = np.zeros(self.dataset.adata.n_obs + 1, dtype=np.uint32)
+        lut[np.asarray(idx, dtype=np.int64) + 1] = np.asarray(colors, dtype=np.uint32).byteswap()
+        self._fill["lut"] = lut
+
+    def _colored(self, label: np.ndarray) -> np.ndarray:
+        if self._fill["lut"] is None:
+            self._build_lut()
+        return self._fill["lut"][label]
+
+    def _update_fill(self, sample, box):
+        """The whole sample's filled cells (made once per sample), and zoomed in further than it
+        shows sharply, the view's (and a margin's) at the screen's resolution."""
+        if not self._fill_active(sample):
+            return
+        outlines = self.run.outlines("cell", self.dataset.adata.obs_names)
+        if outlines is None:
+            return
+        doc = self.fig.document or pn.state.curdoc
+        over = self._fill["over"]
+        if over is None or over["sample"] != sample:
+            self._fill["over"] = self._fill["detail"] = None
+            self._tokens["fill_over"] += 1
+            token = self._tokens["fill_over"]
+            rows = np.asarray(self.dataset.sample_indices(sample))
+            coords = self.dataset.sample_coords(sample)
+            if not len(coords):
+                return
+            (x0, y0), (x1, y1) = coords.min(axis=0) - _CELL_REACH, coords.max(axis=0) + _CELL_REACH
+            scale = _FILL_OVERVIEW_SIDE / max(x1 - x0, y1 - y0, 1e-6)
+            w, h = int(np.ceil((x1 - x0) * scale)), int(np.ceil((y1 - y0) * scale))
+
+            def compute_over():
+                if token != self._tokens["fill_over"]:
+                    return None
+                return outlines.rasterize(rows, x0, y0, scale, w, h)
+
+            def apply_over(label):
+                if label is None or token != self._tokens["fill_over"]:
+                    return
+                self._build_lut()
+                self._fill["over"] = {"label": label, "sample": sample, "scale": scale}
+                self.fill_lo_src.data = {"image": [self._colored(label)], "x": [float(x0)], "y": [float(y0)],
+                                         "dw": [w / scale], "dh": [h / scale]}
+                self._sync_cells_hidden()
+                box_now = self.get_box()
+                if box_now is not None:
+                    self._update_fill(sample, box_now)
+
+            background.run_later(compute_over, apply_over, doc=doc)
+            return
+        # Sharper than the whole-sample image, in steps of 2, once the screen shows more.
+        width_px = float(getattr(self.fig, "inner_width", None) or 900) * _IMAGE_OVERSAMPLE
+        needed = width_px / max(box[1] - box[0], 1e-6)  # px per micron
+        if needed <= over["scale"] * 1.25:
+            self._tokens["fill_detail"] += 1
+            self._fill["detail"] = None
+            if len(self.fill_hi_src.data["image"]):
+                self.fill_hi_src.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
+            return
+        scale = 2.0 ** np.ceil(np.log2(needed))
+        wide = _widen(box)
+        while max(wide[1] - wide[0], wide[3] - wide[2]) * scale > _DETAIL_MAX_SIDE and scale > needed / 2:
+            scale /= 2
+        detail = self._fill["detail"]
+        key = (sample, scale)
+        if detail is not None and detail["key"] == key and _contains(detail["box"], box):
+            return
+        self._tokens["fill_detail"] += 1
+        token = self._tokens["fill_detail"]
+        x0, y0 = wide[0], wide[2]
+        w, h = int(np.ceil((wide[1] - wide[0]) * scale)), int(np.ceil((wide[3] - wide[2]) * scale))
+        idx = np.asarray(self.dataset.sample_indices(sample))
+        rows = idx[_in_box(self.dataset.sample_coords(sample), _grow(wide, _CELL_REACH))]
+
+        def compute():
+            if token != self._tokens["fill_detail"]:
+                return None
+            return outlines.rasterize(rows, x0, y0, scale, w, h)
+
+        def apply(label):
+            if label is None or token != self._tokens["fill_detail"]:
+                return
+            self._fill["detail"] = {"label": label, "key": key, "box": wide}
+            self.fill_hi_src.data = {"image": [self._colored(label)], "x": [float(x0)], "y": [float(y0)],
+                                     "dw": [w / scale], "dh": [h / scale]}
+
+        background.run_later(compute, apply, doc=doc)
 
     def _update_hint(self):
-        self.brightness.visible = bool(self.image_select.value)
+        self.brightness.visible = self.image_opacity.visible = bool(self.image_select.value)
         self.tx_size.visible = self.tx_mode.value != TX_NONE
         self.outline_color.visible = self.outline_mode.value != OUTLINES_NONE
         sample = self.get_sample()
@@ -256,8 +445,8 @@ class XeniumLayers:
         if self.tx_mode.value == TX_ALL:
             return index, None, None, "all genes"
         pairs = [(label, gene) for label, gene in self.channel_genes() if gene in index.gene_code]
-        if not pairs:
-            return index, (), None, ""
+        if not pairs:  # no genes colored (e.g. coloring by a field): every transcript
+            return index, None, None, "all genes"
         codes = np.array([index.gene_code[g] for _, g in pairs], dtype=np.int32)
         colors = {index.gene_code[g]: _CHANNEL_DOT_COLORS.get(label, "#000000") for label, g in pairs}
         return index, codes, colors, ", ".join(g for _, g in pairs)
@@ -318,6 +507,7 @@ class XeniumLayers:
                     lut[code] = pack_color(col)
                 c = lut[g.astype(np.int64)]
             self.tx_src.data = {"x": x.astype(np.float32), "y": y.astype(np.float32), "c": c}
+            self._sync_cells_hidden()
             self.on_note()
 
         background.run_later(compute, apply, doc=self.fig.document or pn.state.curdoc)
@@ -332,6 +522,10 @@ class XeniumLayers:
             self._update_image(box, force=True, overview=True)
         else:
             self._clear_all()
+
+    def _on_image_opacity(self, event):
+        for r in self.images:
+            r.glyph.global_alpha = event.new
 
     def _chosen(self):
         return [(self.channels[n], _STAIN_COLORS[list(self.channels).index(n) % len(_STAIN_COLORS)])
@@ -356,15 +550,18 @@ class XeniumLayers:
         if overview or not len(self.lo_src.data["image"]):
             self._tokens["overview"] += 1
             otoken = self._tokens["overview"]
-            lv = pyr.levels[k_lo]
+            # (Its own name: the closures below run later, after `lv` is reused further down.)
+            overview_lv = pyr.levels[k_lo]
 
             def compute_lo():
-                return _compose(chosen, k_lo, 0, lv.width, 0, lv.height, brightness)
+                if otoken != self._tokens["overview"]:
+                    return None
+                return _compose(chosen, k_lo, 0, overview_lv.width, 0, overview_lv.height, brightness)
 
             def apply_lo(img):
                 if img is None or otoken != self._tokens["overview"]:
                     return
-                d = lv.downsample * ps
+                d = overview_lv.downsample * ps
                 self.lo_src.data = {"image": [img], "x": [0.0], "y": [0.0],
                                     "dw": [img.shape[1] * d], "dh": [img.shape[0] * d]}
 
@@ -373,8 +570,8 @@ class XeniumLayers:
         width_px = float(getattr(self.fig, "inner_width", None) or 900) * _IMAGE_OVERSAMPLE
         wanted = (box[1] - box[0]) / ps / width_px  # full-res px per screen px
         k = 0
-        for j, lv in enumerate(pyr.levels):
-            if lv.downsample <= max(wanted, 1.0):
+        for j, level in enumerate(pyr.levels):
+            if level.downsample <= max(wanted, 1.0):
                 k = j
         wide = _widen(box)
         while k < k_lo:
@@ -410,6 +607,8 @@ class XeniumLayers:
             return
 
         def compute():
+            if token != self._tokens["image"]:
+                return None
             return _compose(chosen, k, px0, px1, py0, py1, brightness)
 
         def apply(img):

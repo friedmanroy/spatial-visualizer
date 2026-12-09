@@ -273,9 +273,19 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         value=1.0, sizing_mode="stretch_width",
     )
 
-    def on_opacity_change(event):
+    # Zoomed in to a Xenium run's transcripts, the cells' markers are hidden (xenium_layers).
+    cells_hidden = {"on": False}
+
+    def on_opacity_change(event=None):
+        alpha = 0.0 if cells_hidden["on"] else cell_opacity.value
         for r in [*renderers.values(), *detail_renderers.values()]:
-            r.glyph.fill_alpha = event.new
+            r.glyph.fill_alpha = alpha
+        if xen is not None:
+            xen.set_fill_alpha(cell_opacity.value)
+
+    def on_cells_hidden(hidden: bool):
+        cells_hidden["on"] = hidden
+        on_opacity_change()
 
     cell_opacity.param.watch(on_opacity_change, "value")
 
@@ -724,6 +734,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         update_count(colors, idx, binning)
         update_detail(view_box(), force=True)
         if xen is not None:
+            xen.recolor_cells()
             xen.update(view_box(), force=True)
             refresh_count()
 
@@ -742,6 +753,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         detail["shown"] = colors
         if xen is not None:
             xen.refresh_transcripts()
+            xen.recolor_cells()
         update_count(colors, idx, binning)
         if detail["items"] is not None:
             draw_detail()
@@ -766,7 +778,26 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         channel_genes=lambda: ([(label, w["gene"].value.strip()) for label, w in controls.channel_widgets.items()]
                                if controls.in_gene_view() else []),
         on_note=lambda: refresh_count(),
+        on_cells_hidden=on_cells_hidden,
+        get_cell_colors=lambda: cell_colors_for_fill(),
     )
+
+    def cell_colors_for_fill():
+        """(the sample's cell rows, each one's color as drawn - 0 where it's left out) for the
+        Xenium layers' filled cells: the cells' own colors, also where hexagons are drawn."""
+        sample = sample_select.value
+        idx = get_geometry(sample)[0]
+        if get_levels(sample) is None:
+            colors, counted = detail["shown"], filters["main_counted"]
+        else:
+            if detail["colors"] is None:
+                detail["colors"] = current_colors(idx, None, histograms=False)
+            colors = detail["colors"]
+            counted = controls.has_counts(idx) if hide_zero.value else None
+        colors = np.asarray(colors, dtype=np.uint32)
+        if counted is not None and len(counted) == len(colors):
+            colors = np.where(counted, colors, np.uint32(0))
+        return idx, colors
 
     # Lasso-drawn regions; recoloring after a change grays out cells outside them if asked.
     regions_panel = RegionsPanel(

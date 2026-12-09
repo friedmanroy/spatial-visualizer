@@ -240,6 +240,36 @@ class Outlines:
         return x, y
 
 
+    def rasterize(self, rows: np.ndarray, x0: float, y0: float, px_per_um: float, width: int,
+                  height: int) -> np.ndarray:
+        """A (height, width) int32 label image of the cells `rows` - each one's polygons filled
+        with its row + 1, 0 elsewhere - whose pixel (0, 0) starts at (x0, y0) microns, at
+        `px_per_um` pixels per micron."""
+        from PIL import Image, ImageDraw
+
+        img = Image.new("I", (int(width), int(height)), 0)
+        rows = np.asarray(rows, dtype=np.int64)
+        first, last = self.row_first[rows], self.row_first[rows + 1]
+        counts = last - first
+        polys = self.row_order[_ranges(first, counts)]
+        if len(polys):
+            poly_rows = np.repeat(rows, counts)
+            s, n = self.starts[polys], self.starts[polys + 1] - self.starts[polys]
+            src = _ranges(s, n)
+            xy = np.empty((len(src), 2), dtype=np.float32)
+            xy[:, 0] = (self.x[src] - x0) * px_per_um
+            xy[:, 1] = (self.y[src] - y0) * px_per_um
+            ends = np.cumsum(n)
+            draw = ImageDraw.Draw(img)
+            flat = xy.ravel().tolist()
+            begin = 0
+            for end, row in zip(ends.tolist(), (poly_rows + 1).tolist()):
+                if end - begin >= 3:
+                    draw.polygon(flat[2 * begin:2 * end], fill=row)
+                begin = end
+        return np.asarray(img, dtype=np.int32)
+
+
 def _ranges(starts: np.ndarray, lengths: np.ndarray) -> np.ndarray:
     """starts[0]..starts[0]+lengths[0]-1, starts[1].., ... as one index array."""
     lengths = np.asarray(lengths, dtype=np.int64)
