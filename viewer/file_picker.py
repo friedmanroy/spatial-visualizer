@@ -50,6 +50,26 @@ root.destroy()
 sys.stdout.write(path or "")
 """
 
+# Several files at once, one path per line (otherwise like _TK_SCRIPT).
+_TK_MULTI_SCRIPT = r"""
+import sys
+import tkinter as tk
+from tkinter import filedialog
+
+pattern, label, initial_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+root = tk.Tk()
+root.withdraw()
+root.attributes("-topmost", True)
+root.update()
+paths = filedialog.askopenfilenames(
+    title="Select one or more files",
+    initialdir=initial_dir or None,
+    filetypes=[(f"{label} files", pattern), ("All files", "*.*")],
+)
+root.destroy()
+sys.stdout.write("\n".join(paths or ()))
+"""
+
 # Save dialog fallback for non-macOS, like _TK_SCRIPT.
 _TK_SAVE_SCRIPT = r"""
 import sys
@@ -80,6 +100,21 @@ activate
 POSIX path of (choose file with prompt "Select a file" default location (POSIX file (item 1 of argv)))
 end run"""
 
+# Several files at once (shift / cmd-click), one POSIX path per line; argv: the start folder, if any.
+_OSASCRIPT_MULTI = """on run argv
+activate
+if (count of argv) > 0 then
+set picked to choose file with prompt "Select one or more files" default location (POSIX file (item 1 of argv)) with multiple selections allowed
+else
+set picked to choose file with prompt "Select one or more files" with multiple selections allowed
+end if
+set out to ""
+repeat with f in picked
+set out to out & (POSIX path of f) & linefeed
+end repeat
+return out
+end run"""
+
 
 _OSASCRIPT_SAVE = """on run argv
 activate
@@ -101,19 +136,43 @@ def _start_directory(current_value: str) -> str | None:
 
 
 def _pick_file_blocking(file_pattern: str, start_dir: str | None) -> str | None:
+    paths = _pick_files_blocking(file_pattern, start_dir, multiple=False)
+    return paths[0] if paths else None
+
+
+def _pick_files_blocking(file_pattern: str, start_dir: str | None, multiple: bool = True) -> list[str]:
     if sys.platform == "darwin":
-        cmd = ["osascript", "-e", _OSASCRIPT_IN_DIR, start_dir] if start_dir else ["osascript", "-e", _OSASCRIPT]
+        if multiple:
+            cmd = ["osascript", "-e", _OSASCRIPT_MULTI] + ([start_dir] if start_dir else [])
+        else:
+            cmd = ["osascript", "-e", _OSASCRIPT_IN_DIR, start_dir] if start_dir else ["osascript", "-e", _OSASCRIPT]
     else:
         # Tk takes several patterns space-separated: "*.h5ad *.rds" -> "H5AD / RDS files".
         label = " / ".join(p.lstrip("*.").upper() for p in file_pattern.split()) or "Data"
-        cmd = [sys.executable, "-c", _TK_SCRIPT, file_pattern, label, start_dir or ""]
+        cmd = [sys.executable, "-c", _TK_MULTI_SCRIPT if multiple else _TK_SCRIPT, file_pattern, label,
+               start_dir or ""]
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
         # osascript exits non-zero with error -128 when the user cancels - not a failure.
         if "-128" not in result.stderr:
             print(f"File dialog failed: {result.stderr.strip()}", file=sys.stderr)
-        return None
-    return result.stdout.strip() or None
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+async def ask_open_paths(file_pattern: str, current_value: str = "", busy=None) -> list[str]:
+    """Asks for one or more files with the OS's open dialog (several by shift / cmd-clicking),
+    starting in the folder of `current_value` or the last-used one; [] if cancelled."""
+    start_dir = _start_directory(current_value)
+    async with (busy.show(
+        "Waiting for you to choose files...",
+        "The file dialog is a separate window - if you don't see it, it may be behind the browser. "
+        "Shift- or cmd-click to pick several files.",
+    ) if busy is not None else contextlib.nullcontext()):
+        paths = await asyncio.to_thread(_pick_files_blocking, file_pattern, start_dir)
+    if paths:
+        remember_folder_of(paths[0])
+    return paths
 
 
 def _save_path_blocking(default_name: str, start_dir: str | None) -> str | None:

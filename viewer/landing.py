@@ -9,6 +9,11 @@ clustering and cell typing then all work on the hexagons; otherwise on the cells
 Files with samples of more than prepool.PREPOOL_THRESHOLD spots are too big to hold in
 memory: a step before the others offers pooling each sample into about
 prepool.PREPOOL_HEXAGONS hexagons while the file is read, which then stand in for its spots.
+
+Several files can be loaded together, each a sample under the name given to it: the first
+huge one (else the first) is read as a single file would be, the others the same way (pooled
+alike, with the same coordinates and sample column), and add_samples.concat_files puts them
+together - the union of their genes - before the steps.
 """
 from __future__ import annotations
 
@@ -17,12 +22,13 @@ import os
 
 import numpy as np
 import panel as pn
+import scipy.sparse as sp
 
-from . import cell_cycle, clustering, embeddings, hexbin, prepool, windows, xenium
+from . import add_samples, cell_cycle, clustering, embeddings, hexbin, prepool, windows, xenium
 from . import pathways as pathways_mod
 from .cache import ColorCache
 from .color_controls import HINT_STYLE, keep_filled
-from .file_picker import DATA_FILE_PATTERN, build_path_picker, remember_folder_of
+from .file_picker import DATA_FILE_PATTERN, ask_open_paths, remember_folder_of
 from .seurat import is_rds
 from .state import (X_LAYER, Dataset, coordinate_keys, guess_spatial_key, h5ad_layers, read_h5ad_matrix,
                     read_viewer_file)
@@ -52,11 +58,110 @@ def _step(title: str, *objects) -> pn.Column:
     return pn.Column(f"### {title}", *objects, margin=(10, 0, 0, 0), width=_COLUMN_WIDTH)
 
 
+class _FileList:
+    """The files to load: a path (typed or browsed - several at once) and, once there are
+    several, a sample name for each, by default the file's name."""
+
+    def __init__(self, busy, width: int):
+        self.busy = busy
+        self.rows: list[dict] = []
+        self.rows_box = pn.Column(margin=0, width=width)
+        self.add_btn = pn.widgets.Button(name="+ Add another file", button_type="light", width=160,
+                                         margin=(0, 10, 5, 10),
+                                         description="Load several files together, each as a sample")
+        self.hint = pn.pane.HTML(
+            "", styles=HINT_STYLE, width=width - 20, margin=(0, 10, 6, 10))
+        self.add_btn.on_click(lambda e: self.add_row())
+        self.layout = pn.Column(self.rows_box, pn.Row(self.add_btn, margin=0), self.hint, margin=0, width=width)
+        self.add_row()
+
+    def add_row(self, path: str = "") -> dict:
+        first = not self.rows
+        row = {
+            "path": pn.widgets.TextInput(
+                name="Spatial .h5ad, Seurat .rds or Xenium output folder path" if first else "",
+                placeholder="/path/to/data.h5ad", sizing_mode="stretch_width"),
+            "name": pn.widgets.TextInput(name="Sample name" if first else "", placeholder="sample name", width=170,
+                                         description="What this file's sample is called in the viewer - "
+                                                     "editable there too (Rename... on the Spatial tab)"),
+            "browse": pn.widgets.Button(name="Browse...", width=100, align="end"),
+            "remove": pn.widgets.Button(name="✕", width=36, align="end", button_type="light",
+                                        description="Don't load this file"),
+            "auto": "",  # the name filled in from the path (replaced when the path changes)
+        }
+        row["row"] = pn.Row(row["path"], row["name"], row["browse"], row["remove"], margin=0)
+        row["path"].param.watch(lambda e, r=row: self._on_path(r), "value")
+        async def on_browse(event, r=row):
+            await self._browse(r)
+
+        row["browse"].on_click(on_browse)
+        row["remove"].on_click(lambda e, r=row: self.remove_row(r))
+        self.rows.append(row)
+        if path:
+            row["path"].value = path
+        self._refresh()
+        return row
+
+    def remove_row(self, row: dict):
+        if len(self.rows) > 1:
+            self.rows.remove(row)
+            first = self.rows[0]
+            first["path"].name = "Spatial .h5ad, Seurat .rds or Xenium output folder path"
+            first["name"].name = "Sample name"
+            self._refresh()
+
+    def _on_path(self, row: dict):
+        path = row["path"].value.strip()
+        auto = add_samples.default_sample_name(path) if path else ""
+        if not row["name"].value.strip() or row["name"].value == row["auto"]:
+            row["name"].value = auto
+        row["auto"] = auto
+
+    async def _browse(self, row: dict):
+        row["browse"].disabled = True  # avoid stacking several dialogs
+        try:
+            paths = await ask_open_paths(DATA_FILE_PATTERN, row["path"].value.strip(), busy=self.busy)
+        except Exception:
+            print_exception()
+            return
+        finally:
+            row["browse"].disabled = False
+        if not paths:
+            return
+        with pn.io.hold():
+            row["path"].value = paths[0]
+            # The others: into the empty rows below this one, then new rows.
+            empty = [r for r in self.rows[self.rows.index(row) + 1:] if not r["path"].value.strip()]
+            for path in paths[1:]:
+                if empty:
+                    empty.pop(0)["path"].value = path
+                else:
+                    self.add_row(path)
+
+    def _refresh(self):
+        several = len(self.rows) > 1
+        for r in self.rows:
+            r["name"].visible = r["remove"].visible = several
+        self.rows_box[:] = [r["row"] for r in self.rows]
+        self.hint.object = (
+            "Each file is loaded as a sample under its name; all of them are analysed together, over every "
+            "gene any of them has." if several else
+            "Browse lets you pick several files at once (shift- or cmd-click) to load them together.")
+
+    def entries(self) -> list[tuple[str, str]]:
+        """(path, sample name) of each row with a path."""
+        out = []
+        for r in self.rows:
+            path = os.path.expanduser(r["path"].value.strip())
+            if path:
+                out.append((path, r["name"].value.strip() or add_samples.default_sample_name(path)))
+        return out
+
+
 def build_landing(state, on_ready) -> pn.viewable.Viewable:
     busy = state.busy
     typing = state.celltyping
-    path_input, _, path_picker = build_path_picker("Spatial .h5ad, Seurat .rds or Xenium output folder path", busy=busy,
-                                                   file_pattern=DATA_FILE_PATTERN)
+    file_list = _FileList(busy, 760)
     load_btn = pn.widgets.Button(name="Load", button_type="primary", width=100)
     status = pn.pane.Markdown("")
     hint = lambda text="", **kw: pn.pane.HTML(text, styles=HINT_STYLE, width=_COLUMN_WIDTH - 20, margin=(0, 10, 6, 10), **kw)
@@ -147,7 +252,10 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
               # the file open, its AnnData, the file's own obsm['spatial'] (None if it has none),
               # the obsm key chosen for the coordinates (None: not spatial) and the layer read as .X
               "path": None, "adata": None, "file_spatial": None, "spatial_key": None, "layer": None,
-              "pooled_from": None, "syncing": False, "key_chosen": False}
+              "pooled_from": None, "syncing": False, "key_chosen": False,
+              # the files to load: (path, sample name) each; which one is read first (the lead);
+              # once several were put together, (path, its genes) of each, in order
+              "parts": [], "lead": 0, "multi": None}
 
     def unit_word(plural: bool = True) -> str:
         return ("hexagons" if plural else "hexagon") if holder["aggregated"] else ("cells" if plural else "cell")
@@ -275,26 +383,43 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
     typing_checkbox.param.watch(on_typing_toggle, "value")
 
     async def on_load(event):
-        path = path_input.value.strip()
-        if not path:
+        entries = file_list.entries()
+        if not entries:
             status.object = "_Please enter a file path._"
             return
-        if not os.path.exists(path):
-            status.object = f"**File not found:** `{path}`"
+        parts = []
+        for path, name in entries:
+            if not os.path.exists(path):
+                status.object = f"**File not found:** `{path}`"
+                return
+            if xenium.is_xenium(path):  # the folder, also when its experiment.xenium was picked
+                path = xenium.xenium_dir(path)
+            elif os.path.isdir(path):
+                status.object = (f"**Not a Xenium output folder:** `{path}` has no `{xenium.EXPERIMENT_FILE}`. "
+                                 "Other data is opened as a file.")
+                return
+            parts.append((path, name))
+        names = [n for _, n in parts]
+        if len(parts) > 1 and len(set(names)) < len(names):
+            dup = next(n for n in names if names.count(n) > 1)
+            status.object = f"**Two files are both named “{dup}”:** give each sample its own name."
             return
-        if xenium.is_xenium(path):  # the folder, also when its experiment.xenium was picked
-            path = xenium.xenium_dir(path)
-        elif os.path.isdir(path):
-            status.object = (f"**Not a Xenium output folder:** `{path}` has no `{xenium.EXPERIMENT_FILE}`. "
-                             "Other data is opened as a file.")
+        if len({os.path.abspath(p) for p, _ in parts}) < len(parts):
+            status.object = "**The same file is listed twice.**"
             return
         steps.visible = pool_step.visible = False
         holder.update(header=None, spatial_key=None, layer=None, file_spatial=None, adata=None, key_chosen=False,
-                      rds_X=None)
+                      rds_X=None, parts=parts, lead=0, multi=None)
         coords_select.disabled = layer_select.disabled = False
         status.object = ""
-        async with busy.show("Loading file...", path):
-            await _load(path)
+        title = "Loading file..." if len(parts) == 1 else f"Loading {len(parts)} files..."
+        async with busy.show(title, parts[0][0] if len(parts) == 1 else ", ".join(names)):
+            if len(parts) > 1:  # the first huge file leads: whether and how to pool is asked about it
+                busy.step("Counting each file's spots")
+                counts = [await asyncio.to_thread(_count_spots, p) for p, _ in parts]
+                holder["lead"] = next((i for i, n in enumerate(counts)
+                                       if n is not None and n > prepool.PREPOOL_THRESHOLD), 0)
+            await _load(parts[holder["lead"]][0])
 
     async def _load(path: str):
         try:
@@ -302,7 +427,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
                 busy.step("Reading the Xenium output folder")
                 adata = await asyncio.to_thread(xenium.read_xenium, path, busy.step)
                 raw = await asyncio.to_thread(clustering.looks_like_raw_counts, adata)
-                await open_data(path, adata, raw)
+                await open_loaded(path, adata, raw)
                 return
             n_spots = prepool.count_spots(path)
             if n_spots is not None and n_spots > prepool.PREPOOL_THRESHOLD:
@@ -315,7 +440,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
                 busy.step("Reading the .h5ad file")
                 adata = await asyncio.to_thread(read_viewer_file, path)
                 raw = await asyncio.to_thread(clustering.looks_like_raw_counts, adata)
-                await open_data(path, adata, raw)
+                await open_loaded(path, adata, raw)
                 return
             busy.step("Reading the Seurat .rds file" if is_rds(path) else "Reading the .h5ad file")
             adata = await asyncio.to_thread(read_viewer_file, path)
@@ -323,7 +448,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
             if adata.n_obs > prepool.PREPOOL_THRESHOLD and coordinate_keys(adata):  # couldn't be told before reading it all
                 await offer_pooling(prepool.FileHeader(path, adata, raw, whole=True))
                 return
-            await open_data(path, adata, raw)
+            await open_loaded(path, adata, raw)
         except Exception as exc:  # surface the error in the UI rather than crashing the app
             print_exception()
             status.object = f"**Failed to load:** {exc}"
@@ -351,9 +476,12 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
             pool_layer_select.visible = bool(layers)
         holder["header"] = header
         update_pool_hint()
+        others = len(holder["parts"]) - 1
         status.object = (f"**{light.n_obs:,} spots x {light.n_vars:,} genes** in `{header.path}` - "
                          + ("read whole, as this file can't be read piece by piece." if header.whole
-                            else "too many to hold in memory, so the expression isn't read yet."))
+                            else "too many to hold in memory, so the expression isn't read yet.")
+                         + (f" The other {others} file(s) will be read the same way, with the choices below."
+                            if others else ""))
         pool_step.visible = True
 
     def update_pool_hint(*events):
@@ -408,10 +536,74 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
                 holder.update(spatial_key="spatial", key_chosen=True)  # already moved to obsm['spatial']
                 holder["header"] = None
                 pool_step.visible = False
-                await open_data(path, adata, header.raw, sample_col=col, pooled_from=pooled_from)
+                pooling = pool_checkbox.visible and pool_checkbox.value
+
+                def read_other(p):
+                    """Another file, read as this one was: (AnnData, raw, spots pooled or None)."""
+                    other = prepool.read_header(p)
+                    if key not in other.adata.obsm:
+                        raise ValueError(f"{os.path.basename(p)} has no adata.obsm['{key}'] (the coordinates chosen).")
+                    if key != "spatial":
+                        other.adata.obsm["spatial"] = np.asarray(other.adata.obsm[key])[:, :2].astype(float)
+                    if layer is not None:
+                        other.layer = layer
+                        if other.whole:
+                            other.adata.X = read_h5ad_matrix(p, layer)
+                            other.raw = clustering.looks_like_raw_counts(other.adata)
+                        else:
+                            other.raw = prepool.matrix_looks_raw(p, layer)
+                    n = other.adata.n_obs
+                    if pooling:
+                        within = col if col is not None and col in other.adata.obs else None
+                        return prepool.pool(other, within, report=busy.step), other.raw, n
+                    if other.whole:
+                        return other.adata, other.raw, None
+                    a = read_viewer_file(p, layer)
+                    if key != "spatial":
+                        a.obsm["spatial"] = np.asarray(a.obsm[key])[:, :2].astype(float)
+                    return a, other.raw, None
+
+                await open_loaded(path, adata, header.raw, sample_col=col, pooled_from=pooled_from,
+                                  read_other=read_other)
         except Exception as exc:
             print_exception()
             status.object = f"**Failed to load:** {exc}"
+
+    async def open_loaded(path: str, adata, raw: bool, sample_col: str | None = None,
+                          pooled_from: int | None = None, read_other=None):
+        """open_data on the file read - or, loading several, on all of them put together:
+        the others read by `read_other` (path -> (AnnData, raw, spots pooled or None);
+        by default read whole), each one sample named as given."""
+        parts = holder["parts"]
+        if len(parts) <= 1:
+            holder["multi"] = None
+            await open_data(path, adata, raw, sample_col=sample_col, pooled_from=pooled_from)
+            return
+
+        def read_whole(p):
+            a = read_viewer_file(p)
+            return a, clustering.looks_like_raw_counts(a), None
+
+        read_other = read_other or read_whole
+        loaded, spots = [], pooled_from
+        for i, (p, name) in enumerate(parts):
+            if i == holder["lead"]:
+                loaded.append((name, adata))
+                continue
+            busy.step(f"Reading {name} ({i + 1} of {len(parts)}): {p}")
+            other, other_raw, n_pooled = await asyncio.to_thread(read_other, p)
+            if other_raw != raw:
+                have, want = ("raw counts", "normalized values") if other_raw else ("normalized values", "raw counts")
+                raise ValueError(f"{name} holds {have}, but {parts[holder['lead']][1]} holds {want}: they "
+                                 "can't be analysed together.")
+            if n_pooled is not None:
+                spots = (spots or 0) + n_pooled
+            loaded.append((name, other))
+        combined, col = await asyncio.to_thread(add_samples.concat_files, loaded, sample_col, busy.step)
+        holder["multi"] = [(p, a.var_names.copy()) for (p, _), (_, a) in zip(parts, loaded)]
+        del loaded, adata
+        holder["adata"] = None  # a new AnnData: open_data takes it in
+        await open_data(_multi_key(parts), combined, raw, sample_col=col, pooled_from=spots)
 
     async def open_data(path: str, adata, raw: bool, sample_col: str | None = None, pooled_from: int | None = None):
         """Sets up the steps for the loaded data (`sample_col`: the sample column already
@@ -430,7 +622,13 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
             holder["spatial_key"] = guess_spatial_key(keys)
             holder["key_chosen"] = True
         _use_coordinates(adata, holder["spatial_key"], holder["file_spatial"])
-        layers = [] if pooled_from else (list(adata.layers.keys()) if is_rds(path) else h5ad_layers(path))
+        multi = holder["multi"]
+        if pooled_from:
+            layers = []
+        elif multi:  # layers every file has (none for .rds or Xenium)
+            layers = [layer for layer in h5ad_layers(multi[0][0]) if all(layer in h5ad_layers(p) for p, _ in multi[1:])]
+        else:
+            layers = list(adata.layers.keys()) if is_rds(path) else h5ad_layers(path)
         holder["syncing"] = True
         try:
             with pn.io.hold():
@@ -444,13 +642,13 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         finally:
             holder["syncing"] = False
 
-        ds = Dataset(adata, name=os.path.basename(path))
-        ds.color_cache = ColorCache(path)
+        ds = Dataset(adata, name=f"{len(multi)} files" if multi else os.path.basename(path))
+        ds.color_cache = ColorCache(path)  # several files: their own cache, for that set of files
         ds.pooled_from = pooled_from
         normalize_checkbox.disabled = False
         typing.guess_species(adata.var_names)
         state.gene_filter.set_genes(adata.var_names)
-        remember_folder_of(path)
+        remember_folder_of(multi[0][0] if multi else path)
         holder["dataset"], holder["raw"] = ds, raw
 
         busy.step(f"Inspecting the {len(adata.obs.columns)} obs columns")
@@ -470,7 +668,8 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         busy.step("Measuring the samples' spot spacing (for the suggested hexagon width)")
         await on_samples_change()
 
-        status.object = (f"Loaded **{adata.n_obs:,} cells x {adata.n_vars:,} genes** from `{path}`"
+        source = f"{len(multi)} files ({', '.join(f'`{p}`' for p, _ in multi)})" if multi else f"`{path}`"
+        status.object = (f"Loaded **{adata.n_obs:,} cells x {adata.n_vars:,} genes** from {source}"
                          + (f" (genes from the layer '{holder['layer']}')" if holder["layer"] else "")
                          + (f" - hexagons pooled from {pooled_from:,} spots." if pooled_from else ".")
                          + ("" if ds.is_spatial else " No spatial coordinates chosen: it opens as single-cell data."))
@@ -504,7 +703,20 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         path, adata = holder["path"], holder["adata"]
         try:
             async with busy.show("Reading the gene expression...", f"layer '{layer}'" if layer else ".X"):
-                if is_rds(path):
+                if holder["multi"]:  # every file's layer, lined up with all the files' genes
+                    multi = holder["multi"]
+
+                    def read_all():
+                        mats = []
+                        for p, genes in multi:
+                            busy.step(f"Reading {f'the layer {layer!r}' if layer else '.X'} of {p}")
+                            mats.append(add_samples.lined_up_matrix(read_h5ad_matrix(p, layer), genes, adata.var_names))
+                        if any(sp.issparse(m) for m in mats):
+                            return sp.vstack([sp.csr_matrix(m) for m in mats], format="csr")
+                        return np.vstack([np.asarray(m) for m in mats])
+
+                    adata.X = await asyncio.to_thread(read_all)
+                elif is_rds(path):
                     if holder.get("rds_X") is None:
                         holder["rds_X"] = adata.X
                     adata.X = adata.layers[layer] if layer else holder["rds_X"]
@@ -630,11 +842,24 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         "Enter the path to an AnnData `.h5ad` file - spatial (coordinates in an `adata.obsm` entry, "
         "e.g. `obsm['spatial']`) or single-cell - a Seurat object (v4 or v5) saved with `saveRDS` as `.rds`, "
         "or a Xenium output folder (or its `experiment.xenium` file): its segmented cells, with their outlines, "
-        "transcripts and morphology image on the Spatial tab.",
-        pn.Column(path_picker, load_btn, status, width=680, margin=0),
+        "transcripts and morphology image on the Spatial tab. Add more files to load several samples together.",
+        pn.Column(file_list.layout, pn.Row(load_btn, margin=(0, 10)), status, width=780, margin=0),
         pool_step,
         steps,
     )
+
+
+def _count_spots(path: str) -> int | None:
+    """How many spots a file has, if that can be told without reading it (prepool.count_spots)."""
+    try:
+        return None if xenium.is_xenium(path) else prepool.count_spots(path)
+    except Exception:
+        return None
+
+
+def _multi_key(parts: list[tuple[str, str]]) -> str:
+    """What several files loaded together are remembered under (ColorCache), whatever their order."""
+    return "\n".join(sorted(os.path.abspath(p) for p, _ in parts))
 
 
 def _use_coordinates(adata, key: str | None, file_spatial):

@@ -11,7 +11,7 @@ import panel as pn
 from bokeh.events import RangesUpdate, Tap
 from bokeh.models import BooleanFilter, CDSView, ColumnDataSource, CustomJS
 
-from . import add_samples, alignment, background, clustering, figure_export, hexbin, hover, spatial_plot
+from . import add_samples, alignment, sample_names, background, clustering, figure_export, hexbin, hover, spatial_plot
 from . import xenium, xenium_layers
 from .file_picker import DATA_FILE_PATTERN, build_path_picker
 from .state import ALL_SAMPLES, top_k_per_row
@@ -326,13 +326,36 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     add_status = pn.pane.HTML("", styles=_HINT_STYLE, sizing_mode="stretch_width", margin=(0, 10, 4, 10))
     add_hint = pn.pane.HTML(_add_hint(dataset), styles=_HINT_STYLE, sizing_mode="stretch_width",
                             margin=(0, 10, 4, 10))
-    add_panel = pn.Column(add_picker, add_hint, pn.Row(add_go, add_cancel, margin=0), add_status,
+    add_name = pn.widgets.TextInput(
+        name="Sample name", placeholder="the file's name", sizing_mode="stretch_width",
+        description="What the new sample is called, when the whole file is one sample. "
+                    "Samples can be renamed later with Rename samples.",
+    )
+    add_path.param.watch(lambda e: setattr(add_name, "placeholder", add_samples.default_sample_name(e.new)
+                                           if e.new.strip() else "the file's name"), "value")
+    add_panel = pn.Column(add_picker, add_name, add_hint, pn.Row(add_go, add_cancel, margin=0), add_status,
                           sizing_mode="stretch_width", visible=False, margin=(0, 0, 6, 0))
+    rename_btn = pn.widgets.Button(
+        name="Rename…", sizing_mode="stretch_width", margin=(0, 2, 5, 2),
+        description="Gives the samples / FOVs new names",
+    )
+    # One name box per sample, under the buttons while open.
+    rename_inputs = pn.Column(sizing_mode="stretch_width", margin=0, styles={"max-height": "320px", "overflow-y": "auto"})
+    rename_go = pn.widgets.Button(name="Save names", button_type="primary", width=110, margin=(5, 5, 5, 10))
+    rename_cancel = pn.widgets.Button(name="Cancel", button_type="light", width=80, margin=(5, 5, 5, 0))
+    rename_status = pn.pane.HTML("", styles=_HINT_STYLE, sizing_mode="stretch_width", margin=(0, 10, 4, 10))
+    rename_hint = pn.pane.HTML(
+        "Renames them everywhere in the viewer: the sample picker, the sample column"
+        + (f" (<code>{html.escape(dataset.sample_col)}</code>)" if dataset.sample_col else "")
+        + ", drawn regions and image alignments. The viewer's tabs are then rebuilt.",
+        styles=_HINT_STYLE, sizing_mode="stretch_width", margin=(0, 10, 4, 10))
+    rename_panel = pn.Column(rename_inputs, rename_hint, pn.Row(rename_go, rename_cancel, margin=0), rename_status,
+                             sizing_mode="stretch_width", visible=False, margin=(0, 0, 6, 0))
     # Navigating samples only when the file was split into them.
     sample_nav = pn.Column(
         pn.Row(prev_btn, sample_select, next_btn, sizing_mode="stretch_width", visible=n_samples > 1, margin=0),
-        pn.Row(show_all_btn, add_btn, sizing_mode="stretch_width", margin=0),
-        add_panel, sizing_mode="stretch_width", margin=0,
+        pn.Row(show_all_btn, rename_btn, add_btn, sizing_mode="stretch_width", margin=0),
+        add_panel, rename_panel, sizing_mode="stretch_width", margin=0,
     )
     # The sample last shown on its own - what the per-sample panels describe meanwhile.
     last_single = {"sample": initial_sample}
@@ -1134,7 +1157,35 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
 
     def on_add_toggle(event):
         add_panel.visible = not add_panel.visible
+        rename_panel.visible = False
         add_status.object = ""
+
+    def on_rename_toggle(event):
+        opening = not rename_panel.visible
+        if opening:
+            rename_inputs[:] = [
+                pn.widgets.TextInput(name=f"Sample {i + 1}" if sid != "all cells" else "The sample", value=sid,
+                                     sizing_mode="stretch_width", margin=(2, 10))
+                for i, sid in enumerate(dataset.sample_ids)
+            ]
+        rename_panel.visible = opening
+        add_panel.visible = False
+        rename_status.object = ""
+
+    async def on_rename(event):
+        names = {sid: w.value for sid, w in zip(dataset.sample_ids, rename_inputs)}
+        if all(new.strip() == sid for sid, new in names.items()):
+            on_rename_toggle(event)
+            return
+        shown = single_sample()
+        error = sample_names.rename(state, names)
+        if error is not None:
+            rename_status.object = f"<b>{html.escape(error)}</b>"
+            return
+        async with state.busy.show("Renaming samples...", "Rebuilding the viewer's tabs"):
+            await state.busy.step_now("Opening the viewer with the new names")
+            state.start_sample = names.get(shown, shown).strip()
+            state.rebuild_viewer()
 
     async def on_add(event):
         path = add_path.value.strip()
@@ -1145,8 +1196,10 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         try:
             async with state.busy.show("Adding samples...", path):
                 new = await asyncio.to_thread(add_samples.read_like, path, dataset, state.busy.step)
-                combined, added = await asyncio.to_thread(add_samples.combine, dataset, new, path, state.busy.step)
+                combined, added = await asyncio.to_thread(add_samples.combine, dataset, new, path, state.busy.step,
+                                                          add_name.value)
                 del new
+                state.gene_filter.set_genes(combined.adata.var_names)
                 if "PC1" in dataset.signed_fields:  # so they cover the new cells too
                     gene_filter = state.gene_filter.value
                     await state.busy.step_now("Computing the principal components again, over every sample")
@@ -1164,6 +1217,9 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     add_btn.on_click(on_add_toggle)
     add_cancel.on_click(on_add_toggle)
     add_go.on_click(on_add)
+    rename_btn.on_click(on_rename_toggle)
+    rename_cancel.on_click(on_rename_toggle)
+    rename_go.on_click(on_rename)
 
     sample_select.param.watch(on_sample_change, "value")
 
@@ -1409,10 +1465,11 @@ def _add_hint(dataset) -> str:
         how = "its spots pooled into hexagons, " + how
     if dataset.sample_col:
         where = (f"Its samples are those of its <code>{html.escape(dataset.sample_col)}</code> column if it has "
-                 "one, else the whole file is one sample.")
+                 "one, else the whole file is one sample, named as above.")
     else:
-        where = "The whole file becomes one sample, named after it."
-    return (f"Read like the loaded file: {how}. {where} Clusterings and cell types won't cover the new "
+        where = "The whole file becomes one sample, named as above."
+    return (f"Read like the loaded file: {how}. {where} Genes only one side has are added, 0 on the "
+            "other. Clusterings and cell types won't cover the new "
             "cells until they're run again.")
 
 

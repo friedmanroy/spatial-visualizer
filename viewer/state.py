@@ -328,6 +328,59 @@ class Dataset:
             self._grid = self._grid_indices = None
             self.sample_col, self.sample_ids, self._sample_indices = colname, sample_ids, indices
 
+    def rename_samples(self, names: dict[str, str]) -> str | None:
+        """Renames samples ({current name: new name}, all at once, so names can be swapped):
+        in the sample column's values and everything kept per sample. Unsplit data gets a
+        sample column for its one sample. Returns what's wrong with the names (nothing
+        changed then), or None."""
+        names = {old: str(new).strip() for old, new in names.items() if old in self.sample_ids}
+        final = [names.get(s, s) for s in self.sample_ids]
+        if any(not n for n in final):
+            return "Every sample needs a name."
+        if len(set(final)) < len(final):
+            dup = next(n for n in final if final.count(n) > 1)
+            return f"Two samples can't both be called “{dup}”."
+        if ALL_SAMPLES in final:
+            return f"“{ALL_SAMPLES}” is taken by the side-by-side view."
+        mapping = {old: new for old, new in zip(self.sample_ids, final) if old != new}
+        if not mapping:
+            return None
+        with self.split_lock:
+            obs = self.adata.obs
+            col = self.sample_col
+            if col is None:  # one sample, all cells: a column to hold its name
+                col, i = "sample", 2
+                while col in obs.columns:
+                    col, i = f"sample {i}", i + 1
+                obs[col] = pd.Categorical(np.full(self.adata.n_obs, final[0], dtype=object), categories=final)
+                if self.allowed_fields is not None:
+                    self.allowed_fields.add(col)
+            else:
+                values = obs[col]
+                if isinstance(values.dtype, pd.CategoricalDtype):
+                    values = values.cat.rename_categories([str(c) for c in values.cat.categories])
+                else:  # ordered as sample_ids are (sorted values)
+                    strings = values.astype("string").to_numpy(dtype=object, na_value=None)
+                    values = pd.Categorical(strings, categories=self.sample_ids)
+                    values = pd.Series(values, index=obs.index)
+                obs[col] = values.cat.rename_categories([mapping.get(c, c) for c in values.cat.categories])
+            rename = lambda s: mapping.get(s, s)
+            self._sample_indices = {rename(k): v for k, v in self._sample_indices.items()}
+            self._lattice_cache = {rename(k): v for k, v in self._lattice_cache.items()}
+            with self._binning_lock:
+                self._binning_cache = {(rename(k[0]), *k[1:]): v for k, v in self._binning_cache.items()}
+                self._level_cache = {(rename(k[0]), *k[1:]): v for k, v in self._level_cache.items()}
+            self._grid = None  # names each sample above it
+            self.sample_col, self.sample_ids = col, final
+            self._field_cache.pop(col, None)
+            if self.color_cache is not None:
+                colors = self.color_cache.data.get("fields", {}).get(col)
+                if colors:
+                    moved = {mapping.get(k, k): v for k, v in colors.items()}
+                    self.color_cache.data["fields"][col] = moved
+                self.color_cache.set_sample_column(col)
+        return None
+
     def sample_indices(self, sample_id: str) -> np.ndarray:
         if sample_id == ALL_SAMPLES:
             with self.split_lock:

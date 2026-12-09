@@ -52,6 +52,10 @@ color everything either by an obs field or by gene expression / gene-set (pathwa
   tissue, and a slider makes them smaller or bigger.
 - **Fields-of-view / samples** - pick which obs column splits the data into samples, then
   browse between them with a dropdown or Prev/Next.
+- **Several files at once** - on the landing page, Browse can pick several files (shift- or
+  cmd-click), or "+ Add another file" adds rows; each file becomes a sample under the name typed
+  next to it. Files are combined over the union of their genes (a gene a file lacks is 0 there),
+  as are files added later with "Add samples…". "Rename…" on the Spatial tab renames samples.
 - **Huge samples** - samples with more than a million cells are drawn as hexagonal bins
   (by default about 50,000 hexagons over the sample's bounding rectangle - adjustable as
   **Hexagon edge length**, in the coordinates' units, under **Display settings**): each bin shows
