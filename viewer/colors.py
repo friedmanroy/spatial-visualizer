@@ -123,17 +123,27 @@ CHANNEL_VECTORS = {
 }
 
 
+def _automatic_range(values: np.ndarray) -> tuple[float, float]:
+    """(0, the 99th percentile of the values above 0); for values never above 0, from their
+    1st percentile up to the 99th percentile of those above it."""
+    above = values[values > 0]
+    if above.size:
+        return 0.0, float(np.percentile(above, 99))
+    vmin = float(np.percentile(values, 1)) if values.size else 0.0
+    above = values[values > vmin]
+    return vmin, float(np.percentile(above, 99)) if above.size else vmin
+
+
 def compute_rgb_colors(n: int, channels: dict[str, tuple[np.ndarray | None, bool]],
                        ranges: dict[str, tuple[float, float] | None] | None = None,
                        used: dict | None = None) -> np.ndarray:
     """Blend up to three channels ('R', 'G', 'B') of per-cell values into packed colors.
 
     ``channels`` maps a channel label to (values, bipolar). ``values`` is a length-n
-    array or None (channel unused). If ``bipolar`` the values are scaled symmetrically
-    around zero (e.g. pathway scores); otherwise linearly from their 1st percentile up
-    to the 99th percentile of the values above it (e.g. gene expression) - so a gene
-    expressed in under 1% of the cells still shows, instead of its 1st and 99th
-    percentiles both being 0.
+    array or None (channel unused). Automatically, values are scaled linearly from 0 up to
+    the 99th percentile of the values above 0 - so a gene expressed in under 1% of the cells
+    still shows, and for pathway scores (``bipolar``) only cells scoring above their
+    control genes are colored. Values that are never above 0 fall back to their own range.
 
     ``ranges`` (per label: (low, high), or None for the automatic range above) sets the
     values a channel's colors run between instead - e.g. a lower top for heavy-tailed
@@ -149,10 +159,9 @@ def compute_rgb_colors(n: int, channels: dict[str, tuple[np.ndarray | None, bool
         primary, complement = CHANNEL_VECTORS[label]
         values = np.nan_to_num(values.astype(float))
         chosen = (ranges or {}).get(label)
+        if chosen is None:
+            chosen = _automatic_range(values)
         if bipolar:
-            if chosen is None:
-                absmax = max(float(np.max(np.abs(values))), 1e-9)
-                chosen = (-absmax, absmax)
             low, high = chosen
             if used is not None:
                 used[label] = (float(low), float(high))
@@ -166,12 +175,7 @@ def compute_rgb_colors(n: int, channels: dict[str, tuple[np.ndarray | None, bool
                 neg = np.clip(values / min(low, -1e-12), 0, 1)
             rgb += pos[:, None] * primary[None, :] + neg[:, None] * complement[None, :]
         else:
-            if chosen is None:
-                vmin = np.percentile(values, 1)
-                above = values[values > vmin]
-                vmax = np.percentile(above, 99) if above.size else vmin
-            else:
-                vmin, vmax = chosen
+            vmin, vmax = chosen
             if used is not None:
                 used[label] = (float(vmin), float(vmax))
             if vmax > vmin:

@@ -11,6 +11,7 @@ import panel as pn
 from bokeh.events import RangesUpdate, Tap
 from bokeh.models import BooleanFilter, CDSView, ColumnDataSource, CustomJS
 
+from .tooltips import with_tooltip
 from . import add_samples, alignment, sample_names, background, clustering, figure_export, hexbin, hover, spatial_plot
 from . import xenium, xenium_layers
 from .file_picker import DATA_FILE_PATTERN, build_path_picker
@@ -53,11 +54,9 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         value=largest_sample > hexbin.BINNING_THRESHOLD, margin=(8, 5, 2, 5),
     )
     dataset.hex_filter = state.hex_filter.value  # before anything is drawn
-    bin_hint = pn.pane.HTML(
-        f"On by default above {hexbin.BINNING_THRESHOLD:,} cells. Each hexagon pools its cells; gray ones "
-        "have too little data (the hexagon filter, under Leiden).",
-        styles=_HINT_STYLE, margin=(0, 5, 2, 25), sizing_mode="stretch_width",
-    )
+    bin_row, _ = with_tooltip(
+        bin_toggle, f"On by default above {hexbin.BINNING_THRESHOLD:,} cells. Each hexagon pools its cells; gray "
+                    "ones have too little data (the hexagon filter, under Leiden).")
     # Edge lengths are converted to widths in cell spacings with the largest sample's spacing.
     hex_spacing = dataset.sample_lattice(dataset.largest_sample()).spacing
     bin_width = pn.widgets.FloatInput(
@@ -324,8 +323,6 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     add_go = pn.widgets.Button(name="Add", button_type="primary", width=80, margin=(5, 5, 5, 10))
     add_cancel = pn.widgets.Button(name="Cancel", button_type="light", width=80, margin=(5, 5, 5, 0))
     add_status = pn.pane.HTML("", styles=_HINT_STYLE, sizing_mode="stretch_width", margin=(0, 10, 4, 10))
-    add_hint = pn.pane.HTML(_add_hint(dataset), styles=_HINT_STYLE, sizing_mode="stretch_width",
-                            margin=(0, 10, 4, 10))
     add_name = pn.widgets.TextInput(
         name="Sample name", placeholder="the file's name", sizing_mode="stretch_width",
         description="What the new sample is called, when the whole file is one sample. "
@@ -333,7 +330,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     )
     add_path.param.watch(lambda e: setattr(add_name, "placeholder", add_samples.default_sample_name(e.new)
                                            if e.new.strip() else "the file's name"), "value")
-    add_panel = pn.Column(add_picker, add_name, add_hint, pn.Row(add_go, add_cancel, margin=0), add_status,
+    add_panel = pn.Column(add_picker, add_name, pn.Row(add_go, add_cancel, margin=0), add_status,
                           sizing_mode="stretch_width", visible=False, margin=(0, 0, 6, 0))
     rename_btn = pn.widgets.Button(
         name="Rename…", sizing_mode="stretch_width", margin=(0, 2, 5, 2),
@@ -344,12 +341,10 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     rename_go = pn.widgets.Button(name="Save names", button_type="primary", width=110, margin=(5, 5, 5, 10))
     rename_cancel = pn.widgets.Button(name="Cancel", button_type="light", width=80, margin=(5, 5, 5, 0))
     rename_status = pn.pane.HTML("", styles=_HINT_STYLE, sizing_mode="stretch_width", margin=(0, 10, 4, 10))
-    rename_hint = pn.pane.HTML(
-        "Renames them everywhere in the viewer: the sample picker, the sample column"
-        + (f" (<code>{html.escape(dataset.sample_col)}</code>)" if dataset.sample_col else "")
-        + ", drawn regions and image alignments. The viewer's tabs are then rebuilt.",
-        styles=_HINT_STYLE, sizing_mode="stretch_width", margin=(0, 10, 4, 10))
-    rename_panel = pn.Column(rename_inputs, rename_hint, pn.Row(rename_go, rename_cancel, margin=0), rename_status,
+    rename_about = ("Renames them everywhere in the viewer: the sample picker, the sample column"
+                    + (f" ({dataset.sample_col})" if dataset.sample_col else "")
+                    + ", drawn regions and image alignments. The viewer's tabs are then rebuilt.")
+    rename_panel = pn.Column(rename_inputs, pn.Row(rename_go, rename_cancel, margin=0), rename_status,
                              sizing_mode="stretch_width", visible=False, margin=(0, 0, 6, 0))
     # Navigating samples only when the file was split into them.
     sample_nav = pn.Column(
@@ -682,61 +677,11 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     clicks.on_change("data", on_click)
 
     def update_count(colors, idx, binning):
-        """The header above the plot: which sample, how many cells, what they're
-        colored by, and (in Field mode) how many are in the selected categories."""
-        sample = sample_select.value
-        where = f"<b>{html.escape(sample)}</b> · " if n_samples > 1 else ""
-        line1 = f"{where}{len(idx):,} cells · {controls.coloring_summary_html()}"
-        unit = "cells" if binning is None else "hexagons"
-        if controls.mode.value == "Field" and controls.field_select.value:
-            n_shown = int(np.sum(colors != GRAY_RGBA))
-            total = len(idx) if binning is None else binning.n_bins
-            if n_shown < total:  # (only worth saying while some are left out)
-                line1 += f" · <b>{n_shown:,}</b> of {total:,} {unit} in the selected categories"
-        if filters["main_counted"] is not None:
-            n_zero = int(np.count_nonzero(~filters["main_counted"]))
-            line1 += f" · {n_zero:,} {unit} with zero counts hidden"
-        lines = [line1]
-        # Gray lines under it: the hexagon level, and the genes most expressed in view.
-        gray = '<span style="color:#555;font-size:13px">{}</span>'
-        if binning is not None:
-            lines.append(gray.format(level_note(idx)))
-        if detail["top_genes"]:
-            lines.append(gray.format("Most expressed in view: "
-                                     + ", ".join(f"<b>{html.escape(g)}</b>" for g in detail["top_genes"])))
-        if xen is not None and (xen_note := xen.note()):
-            lines.append(gray.format("Xenium: " + html.escape(xen_note)))
-        if regions_line := regions_panel.header_html():
-            lines.append(regions_line)
-        plot_header.object = "<br>".join(lines)
-
-    def level_note(idx: np.ndarray) -> str:
-        """One line under the header: which hexagon level (or the cells) is shown."""
-        levels = get_levels(sample_select.value)
-        n_levels, level, n_view = len(levels), detail["level"], detail["n_view"]
-
-        def describe(k: int) -> str:
-            b = levels[k]
-            text = f"~{len(idx) / b.n_bins:.3g} cells each, {b.width / np.sqrt(3):.3g} pts edges"
-            if n_levels > 1:
-                text += f" · level {n_levels - k} of {n_levels}"
-                if k == 0 and dataset.analysis_width is not None:  # (else cells are analysed)
-                    text += " (analysed)"
-            return text
-
-        if level == CELLS:
-            return f"{n_view:,} individual cells in view · zoom out for hexagons"
-        if level is not None:
-            finer = "finer hexagons" if level > 0 else "cells"
-            return f"{n_view:,} hexagons in view · {describe(level)} · zoom in for {finer}"
-        coarsest = levels[-1]
-        note = f"{coarsest.n_bins:,} hexagons · {describe(n_levels - 1)}"
-        n_left_out = coarsest.n_bins - int(dataset.kept_bins(idx, coarsest).sum())
-        if n_left_out:
-            note += f" · {n_left_out:,} gray (too little data)"
-        if detail_toggle.value:
-            note += f" · zoom in for {'finer hexagons' if n_levels > 1 else 'cells'}"
-        return note
+        """The header above the plot: the genes most expressed in view."""
+        plot_header.object = (
+            '<span style="color:#555;font-size:13px">Most expressed in view: '
+            + ", ".join(f"<b>{html.escape(g)}</b>" for g in detail["top_genes"]) + "</span>"
+            if detail["top_genes"] else "")
 
     def redraw_full(sample_id: str):
         label_source.data = _grid_labels(dataset.sample_grid()) if sample_id == ALL_SAMPLES else _empty_labels()
@@ -879,7 +824,6 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     def leiden_factor() -> float:
         return hexbin.width_factor(leiden_width.value, hex_spacing)
 
-    leiden_target = pn.pane.HTML("", margin=(0, 5), styles=_HINT_STYLE, sizing_mode="stretch_width")
     hex_filter_box = pn.Column(state.hex_filter.layout, sizing_mode="stretch_width", margin=0, visible=hexes)
     # Before any other watcher: an emptied number box gets its last value back.
     keep_filled(bin_width, view_max, leiden_resolution, leiden_width)
@@ -894,30 +838,14 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     def update_bin_width_note(*events):
         bin_width_note.object = width_note(bin_factor())
 
-    def update_leiden_target(*events):
-        same = bin_toggle.value and leiden_width.value == bin_width.value
-        leiden_target.object = (
-            f"Clusters and cell-types hexagons with {leiden_width.value:g} pts edges "
-            + ("(the ones shown) " if same else "")
-            + ("by their spots' summed counts, " if dataset.counts is not None
-               else "by their spots' mean expression, ")
-            + "then gives each spot / cell its hexagon's result - "
-            "for sub-cellular data such as Xenium or Open-ST. "
-            if hexes else "Clusters and cell-types individual cells - for segmented single-cell data. "
-        ) + "The result is added as a new field to color by." + (
-            f"<br>{width_note(leiden_factor())}" if hexes else "")
-
     def update_hex_filter_info(*events):
         if hexes:
             state.hex_filter.show(dataset, single_sample(), leiden_factor(), dataset.cell_totals())
 
-    update_leiden_target()
     update_bin_width_note()
     update_hex_filter_info()
     leiden_width.param.watch(update_hex_filter_info, "value")
     bin_width.param.watch(update_bin_width_note, "value")
-    for w in (leiden_width, bin_toggle, bin_width):
-        w.param.watch(update_leiden_target, "value")
 
     async def on_run_leiden(event):
         leiden_status.object = ""
@@ -1021,7 +949,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
 
     leiden_btn.on_click(on_run_leiden)
     leiden_card = Collapsible(
-        leiden_width, leiden_target, hex_filter_box, state.gene_filter.layout, typing.layout,
+        leiden_width, hex_filter_box, state.gene_filter.layout, typing.layout,
         pn.Row(leiden_resolution, leiden_btn, sizing_mode="stretch_width"),
         leiden_status, rerun_row, typing_results,
         title="Leiden clustering & cell types", collapsed=True,
@@ -1036,7 +964,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
 
     leiden_card.param.watch(on_leiden_card_toggle, "collapsed")
     display_card = Collapsible(
-        bin_toggle, bin_hint, bin_width, bin_width_note, detail_toggle, view_max, marker_shape, marker_scale, cell_opacity,
+        bin_row, bin_width, bin_width_note, detail_toggle, view_max, marker_shape, marker_scale, cell_opacity,
         hide_zero, hide_zero_hint, bg_select, bg_orientation,
         *([xen.layout] if xen is not None else []),
         title="Display settings", collapsed=True,
@@ -1127,7 +1055,6 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
                     fit_view(event.new)
                 update_bg_image()
                 update_bin_width_note()
-                update_leiden_target()
                 update_hex_filter_info()
                 controls.update_category_counts()
                 regions_panel.refresh()
@@ -1165,7 +1092,8 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         if opening:
             rename_inputs[:] = [
                 pn.widgets.TextInput(name=f"Sample {i + 1}" if sid != "all cells" else "The sample", value=sid,
-                                     sizing_mode="stretch_width", margin=(2, 10))
+                                     sizing_mode="stretch_width", margin=(2, 10),
+                                     description=rename_about if i == 0 else None)
                 for i, sid in enumerate(dataset.sample_ids)
             ]
         rename_panel.visible = opening
@@ -1451,26 +1379,6 @@ def _sample_label(sample: str, sample_ids: list[str]) -> str:
     if sample == ALL_SAMPLES:
         return f"Sample / FOV (all {len(sample_ids)})"
     return f"Sample / FOV ({sample_ids.index(sample) + 1} of {len(sample_ids)})"
-
-
-def _add_hint(dataset) -> str:
-    """What "Add samples" does with a file, for this data."""
-    if dataset.counts is None:
-        how = "its values used as they are"
-    elif dataset.normalized_spots:
-        how = "its raw counts normalized cell by cell"
-    else:
-        how = "its raw counts summed into hexagons"
-    if dataset.pooled_from is not None:
-        how = "its spots pooled into hexagons, " + how
-    if dataset.sample_col:
-        where = (f"Its samples are those of its <code>{html.escape(dataset.sample_col)}</code> column if it has "
-                 "one, else the whole file is one sample, named as above.")
-    else:
-        where = "The whole file becomes one sample, named as above."
-    return (f"Read like the loaded file: {how}. {where} Genes only one side has are added, 0 on the "
-            "other. Clusterings and cell types won't cover the new "
-            "cells until they're run again.")
 
 
 def _empty_labels() -> dict:

@@ -9,6 +9,7 @@ import html
 
 import panel as pn
 
+from .tooltips import with_tooltip
 from . import cache, celltyping
 from .color_controls import HINT_STYLE
 from .version import print_exception
@@ -36,11 +37,9 @@ class CellTypingControls:
         self.enabled = pn.widgets.Checkbox(
             name="Also suggest a cell type for each cluster", value=True, margin=(8, 5, 0, 5),
         )
-        self.hint = pn.pane.HTML(
-            "Scores a marker database's genes in each cluster (with decoupler) and names the "
-            "best match, or <i>Unknown</i>. A rough first guess - check it against known markers.",
-            styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 2, 25),
-        )
+        enabled_row, _ = with_tooltip(
+            self.enabled, "Scores a marker database's genes in each cluster (with decoupler) and names the "
+                          "best match, or Unknown. A rough first guess - check it against known markers.")
         saved = cache.get_setting("celltyping_database", celltyping.DEFAULT_DATABASE)
         databases = celltyping.all_databases()
         self.database = pn.widgets.Select(
@@ -92,7 +91,7 @@ class CellTypingControls:
             sizing_mode="stretch_width", margin=(0, 0, 0, 20),
         )
         self.enabled.param.watch(lambda e: setattr(self.options, "visible", e.new), "value")
-        self.layout = pn.Column(self.enabled, self.hint, self.options, sizing_mode="stretch_width", margin=0)
+        self.layout = pn.Column(enabled_row, self.options, sizing_mode="stretch_width", margin=0)
         self.database.param.watch(self._on_database, "value")
         self._show_database()
 

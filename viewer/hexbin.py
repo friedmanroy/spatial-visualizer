@@ -163,17 +163,14 @@ def _rounded(count: float) -> str:
 
 
 def width_note(extent: tuple[float, float], spacing: float, factor: float | None, subject: str = "This sample") -> str:
-    """One line for under a hexagon edge length input: the sample's extent, about how many
-    hexagons `factor` cell spacings wide tile it, and the automatic edge length."""
+    """One line for under a hexagon edge length input: about how many hexagons `factor` cell
+    spacings wide (else the automatic width) tile `subject` (e.g. "This sample")."""
     if extent[0] * extent[1] <= 0:
         return ""
-    text = f"{subject} spans about {extent[0]:,.4g} x {extent[1]:,.4g} pts"
-    if factor:
-        text += (f": {edge_length(factor, spacing):g} pts edges make "
-                 f"~{_rounded(hexagon_count(extent, factor, spacing))} hexagons")
-    auto = default_width_factor(extent, spacing)
-    return text + (f" (automatic: {edge_length(auto, spacing):g} pts, ~{_rounded(hexagon_count(extent, auto, spacing))} "
-                   "hexagons; estimated as if the tissue filled that rectangle).")
+    count = hexagon_count(extent, factor or default_width_factor(extent, spacing), spacing)
+    if subject.split(" ", 1)[0] in ("This", "The"):  # "The sample" -> "the sample"; names stay as they are
+        subject = subject[0].lower() + subject[1:]
+    return f"About {_rounded(count)} hexagons in {subject}"
 
 
 def make_hex_binning(coords: np.ndarray, width: float) -> HexBinning:

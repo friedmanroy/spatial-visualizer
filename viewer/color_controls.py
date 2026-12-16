@@ -33,17 +33,6 @@ HINT_STYLE = {"font-size": "12px", "color": "#555", "line-height": "1.35"}
 #: continuous fields are offered among the genes as "<name> (field)" - a suffix, so
 #: typing the field's name in the search box finds it
 _FIELD_SUFFIX = " (field)"
-_GENE_HINT = (
-    "Each channel colors cells by one gene: brighter = higher expression. "
-    "Use up to three channels; overlapping expression mixes the colors. "
-    f"Continuous fields (e.g. total counts, cell-type confidence, and the first principal components "
-    f"PC1-PC5 of the expression) can go in a channel too - listed as <i>name{_FIELD_SUFFIX}</i>. "
-    "On the Spatial tab, click a cell to show its 3 most expressed."
-)
-_PATHWAY_HINT = (
-    "Each channel colors cells by a pathway score: its color where the pathway's genes "
-    "are higher than comparable control genes, the opposite color where lower."
-)
 _PATHWAY_PROMPT = "Choose a pathway…"
 #: how many of the most highly variable genes the gene dropdown offers
 _N_DROPDOWN_GENES = 200
@@ -77,8 +66,12 @@ input[type="color"]::-moz-color-swatch {{ border: none; border-radius: 3px; }}
 #: the color range slider is placed so its track spans the histogram's value axis
 #: (Bokeh's slider track is inset by about this much (px) from the widget's edges)
 _SLIDER_TRACK_INSET = 1
+#: the histogram and the slider stretch to the right edge of the dropdown above them, which is
+#: this far (px) from the sidebar's right edge: the gene dropdown, or the pathway one (which
+#: has the clear button after it, and the description's (?) when there is one)
+_RIGHT_EDGE_MARGIN = {"Gene": 2, "Pathway": 39, "Pathway with tooltip": 58}
 _SLIDER_LEFT = _INSET + int(histogram_mod.AXIS_INSET_PX) - _SLIDER_TRACK_INSET
-_SLIDER_WIDTH = histogram_mod.WIDTH_PX - 2 * int(histogram_mod.AXIS_INSET_PX) + 2 * _SLIDER_TRACK_INSET
+_SLIDER_INSET = int(histogram_mod.AXIS_INSET_PX) - _SLIDER_TRACK_INSET
 
 
 
@@ -138,11 +131,8 @@ class ColorControls:
         self.deselect_all_btn = pn.widgets.Button(
             name="Select none", button_type="light", width=90, height=28, margin=2,
         )
-        # e.g. "12 categories · 14,036 cells" - what the list below covers.
-        self.field_summary = pn.pane.HTML("", margin=(0, 5, 2, _INSET + 3), styles=HINT_STYLE)
         self.field_header = pn.Column(
-            pn.Row(self.select_all_btn, self.deselect_all_btn, margin=0),
-            self.field_summary, margin=0, sizing_mode="stretch_width",
+            pn.Row(self.select_all_btn, self.deselect_all_btn, margin=0), margin=0, sizing_mode="stretch_width",
         )
         # The category list is the one part of the sidebar that grows to fill the
         # remaining height, and it scrolls on its own (no nested scrollbars).
@@ -166,7 +156,6 @@ class ColorControls:
             options=["Gene", "Pathway"], value="Gene", button_type="primary", button_style="outline",
             sizing_mode="stretch_width", margin=(5, 5, 5, _INSET),
         )
-        self.expr_hint = pn.pane.HTML(_GENE_HINT, margin=(0, 5, 4, _INSET), styles=HINT_STYLE)
         self.filter_note = pn.pane.HTML(
             "", visible=False, sizing_mode="stretch_width", margin=(0, 5, 6, _INSET),
             styles={**HINT_STYLE, "color": "#7a4b00", "background": "#fff4dc",
@@ -175,7 +164,7 @@ class ColorControls:
 
         self.channel_widgets: dict[str, dict] = {}
         self._hold_fire = False  # set while several channels change at once (set_genes)
-        channel_blocks = [self.expr_mode, self.expr_hint, self.filter_note]
+        channel_blocks = [self.expr_mode, self.filter_note]
         for label in ("R", "G", "B"):
             gene_input = pn.widgets.AutocompleteInput(
                 name="", placeholder="Search any gene, e.g. Col1a1", sizing_mode="stretch_width",
@@ -196,18 +185,24 @@ class ColorControls:
             )
             info_pane = pn.pane.HTML("", visible=False, sizing_mode="stretch_width", margin=(0, 5, 0, _INSET))
             # (Fixed width: the color range slider under it lines up with its value axis.)
-            hist_pane = pn.pane.HTML("", visible=False, width=histogram_mod.WIDTH_PX, margin=(0, 5, 0, _INSET))
+            hist_pane = pn.pane.HTML("", visible=False, sizing_mode="stretch_width",
+                                     margin=(0, _RIGHT_EDGE_MARGIN["Gene"], 0, _INSET))
             # The values the channel's colors run between, on the histogram's axis: a lower
             # top for genes / pathways whose few high values would leave everything else
             # dim, or a bottom of 0 for pathway scores' values above it alone.
             range_slider = pn.widgets.RangeSlider(
-                name="Color range", start=0.0, end=1.0, value=(0.0, 1.0), step=0.01, visible=False,
+                name="", show_value=False, start=0.0, end=1.0, value=(0.0, 1.0), step=0.01, visible=False,
                 format=PrintfTickFormatter(format="%.3g"), bar_color=_CHANNEL_LABEL_COLOR[label],
-                width=_SLIDER_WIDTH, margin=(0, 5, 4, _SLIDER_LEFT),
+                sizing_mode="stretch_width", margin=(0, _RIGHT_EDGE_MARGIN["Gene"] + _SLIDER_INSET, 4, _SLIDER_LEFT),
             )
+            # The values the colors are clipped at, each above its handle.
+            range_labels = pn.pane.HTML("", visible=False, sizing_mode="stretch_width", height=16,
+                                        margin=(0, _RIGHT_EDGE_MARGIN["Gene"] + _SLIDER_INSET, 0, _SLIDER_LEFT))
+            pathway_tip = pn.widgets.TooltipIcon(value=" ", visible=False, margin=(12, 0, 0, -2))
             self.channel_widgets[label] = dict(
                 gene=gene_input, gene_dropdown=gene_dropdown, pathway=pathway_select, info=info_pane, hist=hist_pane,
-                range=range_slider, chosen_range=None,  # (low, high) the user set, else None: automatic
+                range=range_slider, range_labels=range_labels, pathway_tip=pathway_tip,
+                chosen_range=None,  # (low, high) the user set, else None: automatic
             )
             color = _CHANNEL_LABEL_COLOR[label]
             channel_label = pn.pane.HTML(
@@ -217,10 +212,11 @@ class ColorControls:
             )
             channel_blocks.append(
                 pn.Column(
-                    pn.Row(channel_label, gene_input, pathway_select, clear_btn, margin=0,
+                    pn.Row(channel_label, gene_input, pathway_select, pathway_tip, clear_btn, margin=0,
                            sizing_mode="stretch_width"),
                     gene_dropdown,
                     hist_pane,
+                    range_labels,
                     range_slider,
                     info_pane,
                     margin=(0, 0, 6, 0),
@@ -246,6 +242,7 @@ class ColorControls:
             w["gene_dropdown"].param.watch(lambda e, w=w: self._on_dropdown_pick(w, e.new), "value")
             w["pathway"].param.watch(self._fire, "value")
             w["range"].param.watch(lambda e, w=w: self._on_range_pick(w, e.new), "value_throttled")
+            w["range"].param.watch(lambda *events, w=w: self._update_range_labels(w), ["value", "start", "end", "visible"])
 
         self.layout = pn.Column(
             section_label("Color cells by"),
@@ -420,7 +417,9 @@ class ColorControls:
                 w["gene"].visible = is_gene
                 w["gene_dropdown"].visible = is_gene
                 w["pathway"].visible = not is_gene
-            self.expr_hint.object = _GENE_HINT if is_gene else _PATHWAY_HINT
+            for w in self.channel_widgets.values():
+                w["pathway_tip"].visible = not is_gene and bool(w["pathway"].value)
+                self._align_to_dropdown(w, is_gene)
             self._fire()
 
     def _on_dropdown_pick(self, w: dict, gene: str):
@@ -451,6 +450,32 @@ class ColorControls:
         if (low, high) != tuple(value):
             w["range"].value = (low, high)
         self._fire()
+
+    @staticmethod
+    def _align_to_dropdown(w: dict, is_gene: bool):
+        """Ends the channel's histogram and slider where the dropdown above them ends."""
+        right = _RIGHT_EDGE_MARGIN["Gene" if is_gene else
+                                   "Pathway with tooltip" if w["pathway_tip"].visible else "Pathway"]
+        w["hist"].margin = (0, right, 0, _INSET)
+        w["range"].margin = (0, right + _SLIDER_INSET, 4, _SLIDER_LEFT)
+        w["range_labels"].margin = (0, right + _SLIDER_INSET, 0, _SLIDER_LEFT)
+
+    @staticmethod
+    def _update_range_labels(w: dict):
+        """Puts the slider's two values above its handles."""
+        slider, labels = w["range"], w["range_labels"]
+        labels.visible = slider.visible
+        if not slider.visible:
+            return
+        span = (slider.end - slider.start) or 1.0
+        # (This pane has the slider's width and margins, so a fraction of its width is
+        # where a handle sits.)
+        spans = []
+        for v in slider.value:
+            x = 100 * min(max((v - slider.start) / span, 0.0), 1.0)
+            spans.append(f'<span style="position:absolute;left:{x:.2f}%;transform:translateX(-50%);'
+                         f'font-size:11px;color:#333;white-space:nowrap">{v:.3g}</span>')
+        labels.object = f'<div style="position:relative;height:16px">{"".join(spans)}</div>'
 
     def _chosen_ranges(self) -> dict:
         return {label: w["chosen_range"] for label, w in self.channel_widgets.items()}
@@ -495,7 +520,6 @@ class ColorControls:
             self._value_checkboxes = {}
             self._multi = None
             self.value_picker_box[:] = []
-            self.field_summary.object = ""
             return
 
         cached = self._value_picker_cache.get(field)
@@ -558,7 +582,7 @@ class ColorControls:
 
     def update_category_counts(self):
         """Puts each category's cell count - among the cells currently shown (e.g. the
-        active sample) - next to its name, plus a one-line summary above the list."""
+        active sample) - next to its name."""
         dataset = self.get_dataset()
         field = self.field_select.value
         if dataset is None or not field or (not self._value_checkboxes and self._multi is None):
@@ -578,9 +602,6 @@ class ColorControls:
                 rows = [self._value_rows[spec.categories[i]] for i in order]
                 if self.value_picker_box.objects:
                     self.value_picker_box[0].objects = rows
-            noun = "value ranges" if spec.kind == "binned_continuous" else "categories"
-            where = "in this sample" if active_idx is not None else "in total"
-            self.field_summary.object = f"{len(spec.categories)} {noun} · cell counts {where}"
 
     def _on_color_change(self, spec, field: str, category: str, new_color: str):
         spec.colors[category] = new_color
@@ -595,32 +616,6 @@ class ColorControls:
                 self._multi.value = []  # empty = all shown
             for cb in self._value_checkboxes.values():
                 cb.value = value
-
-    def coloring_summary_html(self) -> str:
-        """One short HTML phrase saying what the plot is colored by right now, for the
-        header above the plot (so it's readable without looking at the sidebar)."""
-        if self.mode.value == "Field":
-            field = self.field_select.value
-            return f"Colored by <b>{html.escape(field)}</b>" if field else "No field to color by"
-        is_gene = self.expr_mode.value == "Gene"
-        parts = []
-        for label, w in self.channel_widgets.items():
-            name = w["gene"].value.strip() if is_gene else w["pathway"].value
-            if name:
-                parts.append(
-                    f'<span style="color:{_CHANNEL_LABEL_COLOR[label]};font-weight:bold">'
-                    f'{_CHANNEL_NAME[label]}</span> = {html.escape(name)}'
-                )
-        if not parts:
-            kind = "gene" if is_gene else "pathway"
-            return f"<i>Nothing colored yet: choose a {kind} for at least one channel in the sidebar</i>"
-        summary = ("Genes: " if is_gene else "Pathway scores: ") + " · ".join(parts)
-        f = self.category_filter()
-        if f is not None:
-            field, n_selected, n_total = f
-            summary += (f" · only cells in {n_selected} of {n_total} selected "
-                        f"<b>{html.escape(field)}</b> categories")
-        return summary
 
     def active_labels(self) -> set:
         """The current field's selected categories (value ranges)."""
@@ -1016,10 +1011,12 @@ class ColorControls:
             if not is_gene and pname:
                 info = pathways.get(pname, {})
                 genes = [html.escape(str(g)) for g in info.get("genes", [])]
+                about = " - ".join(str(info.get(k, "")).strip() for k in ("source", "description")
+                                   if str(info.get(k, "")).strip())
+                w["pathway_tip"].value = about or " "
+                w["pathway_tip"].visible = bool(about)
+                self._align_to_dropdown(w, is_gene)
                 w["info"].object = (
-                    f"<div style='font-size:11px;color:#444;margin:2px 0 4px 0;line-height:1.35'>"
-                    f"<i>{html.escape(str(info.get('source', '')))}</i><br>"
-                    f"{html.escape(str(info.get('description', '')))}</div>"
                     f"<details style='font-size:10px;color:#666;margin:0 0 6px 0'>"
                     f"<summary style='cursor:pointer'>Genes ({len(genes)})</summary>"
                     f"<div style='margin-top:4px;font-family:monospace;line-height:1.4;"
@@ -1029,3 +1026,5 @@ class ColorControls:
             else:
                 w["info"].object = ""
                 w["info"].visible = False
+                w["pathway_tip"].visible = False
+                self._align_to_dropdown(w, is_gene)

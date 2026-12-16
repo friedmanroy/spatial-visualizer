@@ -13,6 +13,7 @@ import panel as pn
 from bokeh.events import SelectionGeometry
 from bokeh.models import ColumnDataSource, LassoSelectTool, PanTool
 
+from .tooltips import with_tooltip
 from .collapsible import Collapsible
 from . import de
 from . import regions as regions_mod
@@ -76,10 +77,9 @@ class RegionsPanel:
             name="✎ Draw regions (lasso)", button_type="primary", button_style="outline",
             sizing_mode="stretch_width", margin=(8, 5, 2, 5),
         )
-        draw_hint = pn.pane.HTML(
-            "While on, dragging on the plot draws a region instead of panning (the lasso is also "
-            "in the plot's toolbar).", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 2, 5),
-        )
+        draw_row, _ = with_tooltip(
+            self.draw_toggle, "Regions are saved with this file and come back next time it's opened.",
+            sizing_mode="stretch_width")
         self.draw_toggle.param.watch(self._on_draw_toggle, "value")
         self.lasso_target = pn.widgets.Select(
             name="Each lasso draws", options=[_NEW_REGION], value=_NEW_REGION, sizing_mode="stretch_width",
@@ -111,7 +111,6 @@ class RegionsPanel:
         # Only offered while the plot bins cells into hexagons: those are the bins pooled.
         self.de_unit = pn.widgets.Select(name="Compare as", options=list(de.UNITS), value=de.HEXAGONS,
                                          sizing_mode="stretch_width")
-        self.de_unit_hint = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 5))
         self.comparison.param.watch(self._update_de_widgets, "value")
         self.de_btn = pn.widgets.Button(name="Run differential expression", button_type="primary",
                                         sizing_mode="stretch_width", margin=(8, 5, 4, 5))
@@ -120,26 +119,28 @@ class RegionsPanel:
                                           sizing_mode="stretch_width", margin=(0, 5, 4, 5), visible=False)
         self.last_btn.on_click(lambda e: state.de_dialog.open())
         self.de_status = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 5), styles=HINT_STYLE)
-        de_hint = pn.pane.HTML(
-            f"Ranks the genes that differ between the compared regions - cell by cell, or, while the "
-            f"plot bins cells into hexagons, hexagon by hexagon "
-            f"(scanpy's rank_genes_groups on the normalized data, log1p'd first if it isn't already; background genes left out; "
-            f"at most {de.DEFAULT_MAX_CELLS:,} randomly chosen cells or hexagons per side).",
-            styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 5),
+        de_heading = pn.Row(
+            pn.pane.HTML("<b>Differential expression</b>", margin=(10, 5, 0, 5), styles={"font-size": "13px"}),
+            pn.widgets.TooltipIcon(value=(
+                f"Ranks the genes that differ between the compared regions - cell by cell, or, while the "
+                f"plot bins cells into hexagons, hexagon by hexagon (scanpy's rank_genes_groups on the "
+                f"normalized data, log1p'd first if it isn't already; background genes left out; at most "
+                f"{de.DEFAULT_MAX_CELLS:,} randomly chosen cells or hexagons per side)."), margin=(12, 0, 0, -8)),
+            margin=0,
         )
         self.empty_hint = pn.pane.HTML(
-            "No regions yet: turn on <b>Draw regions</b> and drag around an area of the tissue. "
-            "Regions are saved with this file and come back next time it's opened.",
+            "No regions yet: turn on <b>Draw regions</b> and drag around an area of the tissue.",
             styles=HINT_STYLE, sizing_mode="stretch_width", margin=(4, 5),
         )
-        heading = lambda text: pn.pane.HTML(f"<b>{text}</b>", margin=(10, 5, 0, 5), styles={"font-size": "13px"})
+        # Set to region A vs region B once, when the second region appears (a later choice stays).
+        self._compared_first_two = False
         self.card = Collapsible(
-            self.draw_toggle, draw_hint, self.lasso_target, self.empty_hint, self.list_box,
+            draw_row, self.lasso_target, self.empty_hint, self.list_box,
             self.only_regions, self.show_outlines,
             pn.Row(self.save_btn, self.clear_btn, sizing_mode="stretch_width", margin=0),
             self.status,
-            heading("Differential expression"), de_hint,
-            self.comparison, self.region_a, self.region_b, self.method, self.de_unit, self.de_unit_hint, self.de_btn, self.last_btn,
+            de_heading,
+            self.comparison, self.region_a, self.region_b, self.method, self.de_unit, self.de_btn, self.last_btn,
             self.de_status,
             title="Regions & differential expression", collapsed=not self.regions.items,
         )
@@ -150,12 +151,7 @@ class RegionsPanel:
     def update_hex_width(self):
         """Offers comparing hexagons only while the plot bins cells into them."""
         width = self.get_hex_width()
-        self.de_unit.visible = self.de_unit_hint.visible = width is not None
-        if width is not None:
-            self.de_unit_hint.object = (
-                f"Spots are sparse, so hexagons pool each side's spots per bin as drawn ({width:g} cell "
-                f"spacings wide; only bins more than {de.MIN_HEX_SHARE:.0%} on that side): fewer, but much "
-                f"richer profiles, closer to single cells.")
+        self.de_unit.visible = width is not None
 
     def _de_hex_width(self) -> float | None:
         """The hexagon width DE pools spots into, or None to compare individual spots."""
@@ -172,20 +168,6 @@ class RegionsPanel:
         if binning is not None:  # a bin is in if most of its cells are
             inside = binning.mean(inside.astype(float)) >= 0.5
         return np.where(inside, colors, GRAY_RGBA)
-
-    def header_html(self) -> str:
-        """One line for the header above the plot listing the sample's regions, or ''."""
-        sample = self.get_sample()
-        here = self.regions.in_sample(sample)
-        if not self.regions.items:
-            return ""
-        parts = [f"<span style='color:{r.color}'>■</span> <b>{html.escape(r.name)}</b> ({len(r.cells):,})"
-                 for r in here]
-        elsewhere = len(self.regions.items) - len(here)
-        text = "Regions: " + (", ".join(parts) if parts else "none on this sample")
-        if elsewhere:
-            text += f" · {elsewhere} on other samples"
-        return f'<span style="color:#555;font-size:13px">{text}</span>'
 
     def refresh(self):
         """Redraws the outlines and the list for the sample shown."""
@@ -220,6 +202,10 @@ class RegionsPanel:
                 w.value = names_all[min(default, len(names_all) - 1)]
         if self.region_a.value == self.region_b.value and len(names_all) > 1:
             self.region_b.value = next(n for n in names_all if n != self.region_a.value)
+        if len(names_all) > 1 and not self._compared_first_two:
+            self._compared_first_two = True
+            self.region_a.value, self.region_b.value = names_all[0], names_all[1]
+            self.comparison.value = de.A_VS_B
         self._update_de_widgets()
 
     # -- callbacks -----------------------------------------------------------------
@@ -295,6 +281,9 @@ class RegionsPanel:
         target = self.lasso_target.value
         to = target.removeprefix("Add to ") if target != _NEW_REGION else None
         region = self.regions.add_polygon(self.get_sample(), xs, ys, to=to)
+        # One lasso, one region: back to panning (also when the lasso came from the toolbar).
+        self.draw_toggle.value = False
+        self._fig.toolbar.active_drag = self._pan
         self.card.collapsed = False
         self.status.object = (f"{'Grew' if to else 'Drew'} <b>{html.escape(region.name)}</b>: "
                               f"{len(region.cells):,} cells." if len(region.cells)

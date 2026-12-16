@@ -35,6 +35,11 @@ def _dispatch_error(exc: BaseException):
         print_exception(exc)
 
 
+#: the tab bar is made tall enough for the "Open another window" button placed in it
+#: (30 px high, 2 px from the top), so the button doesn't cross the bar's bottom line
+_TAB_BAR_CSS = ".bk-header { min-height: 36px; align-items: flex-end; }"
+
+
 def build() -> pn.viewable.Viewable:
     # tabulator: the Cell types tab's editable table needs its JS loaded up front;
     # notifications: tells the user when a file dialog can't be opened (viewer.file_picker)
@@ -74,7 +79,7 @@ def build() -> pn.viewable.Viewable:
                 single_cell = pn.Column(sizing_mode="stretch_both", margin=0)
                 pages.append(("Single cell", single_cell))
             pages += [("Pathways", pathways_tab), ("Cell types", markers_tab), ("Align image", align_tab)]
-            tabs = pn.Tabs(*pages, sizing_mode="stretch_both")
+            tabs = pn.Tabs(*pages, sizing_mode="stretch_both", stylesheets=[_TAB_BAR_CSS])
             if single_cell is not None:
                 def on_tab(event, holder=single_cell, index=1):
                     if event.new == index and not len(holder):
@@ -86,7 +91,7 @@ def build() -> pn.viewable.Viewable:
             tabs = pn.Tabs(
                 ("Single cell", build_embedding_page(state)), ("Pathways", build_pathways_page(state)),
                 ("Cell types", build_markers_page(state)),
-                sizing_mode="stretch_both",
+                sizing_mode="stretch_both", stylesheets=[_TAB_BAR_CSS],
             )
         # Top right, in the tabs' row (which has room to spare), on every tab.
         window_btn, window_status = windows.new_window_controls(

@@ -14,7 +14,8 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator
 import numpy as np
 
-WIDTH_PX = 280
+#: drawn this wide, then scaled to fit the sidebar's width (sharp: it's an SVG)
+WIDTH_PX = 377
 HEIGHT_PX = 46
 #: the value axis runs from this far (px) from the histogram's left edge to as far from its right
 AXIS_INSET_PX = 8.0
@@ -90,7 +91,7 @@ def render_histogram(local_values: np.ndarray, global_values: np.ndarray | None,
                      f'text-anchor="middle">{label}</text>')
     parts.append("</svg>")
     b64 = base64.b64encode("".join(parts).encode()).decode()
-    return f'<img src="data:image/svg+xml;base64,{b64}" style="width:100%;height:{h}px;display:block" />'
+    return f'<img src="data:image/svg+xml;base64,{b64}" style="width:100%;height:auto;display:block" />'
 
 
 def value_bounds(local_values: np.ndarray, global_values: np.ndarray | None = None) -> tuple[float, float]:

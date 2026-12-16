@@ -65,11 +65,6 @@ class GroupDEPanel:
         self.last_btn = pn.widgets.Button(name="Show last results", button_type="light", visible=False,
                                           sizing_mode="stretch_width", margin=(0, 5, 4, 5))
         self.status = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5))
-        hint = pn.pane.HTML(
-            "Ranks the genes that differ between the cells in group A and those in group B (or all "
-            "other cells), on the normalized data - like the regions' comparison, at most "
-            f"{de.DEFAULT_MAX_CELLS:,} random cells per side. A cell in both groups counts for A only.",
-            styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 5))
         self.field.param.watch(self._on_field, "value")
         self.b_mode.param.watch(self._on_b_mode, "value")
         for w in (self.group_a, self.group_b):
@@ -77,7 +72,7 @@ class GroupDEPanel:
         self.run_btn.on_click(self._on_run)
         self.last_btn.on_click(lambda e: state.de_dialog.open())
         self.card = Collapsible(
-            hint, self.field, self.group_a, pn.pane.HTML("<b>Group B</b>", margin=(6, 5, 0, 5)), self.b_mode,
+            self.field, self.group_a, pn.pane.HTML("<b>Group B</b>", margin=(6, 5, 0, 5)), self.b_mode,
             self.group_b, self.method, self.unit, self.run_btn, self.last_btn, self.status,
             title="Compare groups (differential expression)", collapsed=True,
         )

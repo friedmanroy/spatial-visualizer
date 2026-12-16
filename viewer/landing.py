@@ -28,6 +28,7 @@ from . import add_samples, cell_cycle, clustering, embeddings, hexbin, prepool, 
 from . import pathways as pathways_mod
 from .cache import ColorCache
 from .color_controls import HINT_STYLE, keep_filled
+from .tooltips import with_tooltip
 from .file_picker import DATA_FILE_PATTERN, ask_open_paths, remember_folder_of
 from .seurat import is_rds
 from .state import (X_LAYER, Dataset, coordinate_keys, guess_spatial_key, h5ad_layers, read_h5ad_matrix,
@@ -58,6 +59,15 @@ def _step(title: str, *objects) -> pn.Column:
     return pn.Column(f"### {title}", *objects, margin=(10, 0, 0, 0), width=_COLUMN_WIDTH)
 
 
+
+_PATH_LABEL = "Spatial .h5ad, Seurat .rds or Xenium output folder path"
+#: the path box's tooltip: what can be opened
+_PATH_DESCRIPTION = (
+    "An AnnData .h5ad file - spatial (coordinates in an adata.obsm entry, e.g. obsm['spatial']) or "
+    "single-cell; a Seurat object (v4 or v5) saved with saveRDS as .rds; or a Xenium output folder (or "
+    "its experiment.xenium file), whose segmented cells, outlines, transcripts and morphology image are "
+    "shown on the Spatial tab. Add more files to load several samples together.")
+
 class _FileList:
     """The files to load: a path (typed or browsed - several at once) and, once there are
     several, a sample name for each, by default the file's name."""
@@ -79,7 +89,7 @@ class _FileList:
         first = not self.rows
         row = {
             "path": pn.widgets.TextInput(
-                name="Spatial .h5ad, Seurat .rds or Xenium output folder path" if first else "",
+                name=_PATH_LABEL if first else "", description=_PATH_DESCRIPTION if first else None,
                 placeholder="/path/to/data.h5ad", sizing_mode="stretch_width"),
             "name": pn.widgets.TextInput(name="Sample name" if first else "", placeholder="sample name", width=170,
                                          description="What this file's sample is called in the viewer - "
@@ -106,7 +116,8 @@ class _FileList:
         if len(self.rows) > 1:
             self.rows.remove(row)
             first = self.rows[0]
-            first["path"].name = "Spatial .h5ad, Seurat .rds or Xenium output folder path"
+            first["path"].name = _PATH_LABEL
+            first["path"].description = _PATH_DESCRIPTION
             first["name"].name = "Sample name"
             self._refresh()
 
@@ -145,8 +156,7 @@ class _FileList:
         self.rows_box[:] = [r["row"] for r in self.rows]
         self.hint.object = (
             "Each file is loaded as a sample under its name; all of them are analysed together, over every "
-            "gene any of them has." if several else
-            "Browse lets you pick several files at once (shift- or cmd-click) to load them together.")
+            "gene any of them has." if several else "")
 
     def entries(self) -> list[tuple[str, str]]:
         """(path, sample name) of each row with a path."""
@@ -209,6 +219,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
 
     # 3. Normalize
     normalize_checkbox = pn.widgets.Checkbox(name="Normalize total counts (normalize_total)", value=False)
+    normalize_row, normalize_tip = with_tooltip(normalize_checkbox)
     normalize_hint = hint()
 
     # 4. Leiden
@@ -221,7 +232,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
 
     # 5. Cell types
     typing_checkbox = pn.widgets.Checkbox(name="Suggest cell types", value=False)
-    typing_hint = hint(visible=False)
+    typing_row, typing_tip = with_tooltip(typing_checkbox)
     typing_options = pn.Column(typing.options, visible=False, width=_COLUMN_WIDTH - 20, margin=(0, 0, 0, 10))
     gene_filter_card = pn.Card(state.gene_filter.layout, title="Genes left out of clustering and cell typing",
                                collapsed=True, width=_COLUMN_WIDTH - 20, visible=False)
@@ -237,9 +248,9 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
             width=_COLUMN_WIDTH, margin=(0, 40, 0, 0),
         ),
         pn.Column(
-            _step("3. Normalize", normalize_checkbox, normalize_hint),
+            _step("3. Normalize", normalize_row, normalize_hint),
             _step("4. Leiden clustering", leiden_checkbox, leiden_resolution),
-            _step("5. Cell types", typing_checkbox, typing_hint, typing_options),
+            _step("5. Cell types", typing_row, typing_options),
             gene_filter_card,
             pn.Row(open_btn, margin=(15, 0, 0, 0)), open_status,
             width=_COLUMN_WIDTH, margin=0,
@@ -281,10 +292,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
             f"{', '.join(k for k in ds.adata.obsm.keys()) or 'none in the file yet; PCA / UMAP / t-SNE can be computed'} - "
             "with the same clustering, cell typing and differential expression.")
         if holder["aggregated"]:
-            unit_info.object = (
-                f"{where.capitalize()} has <b>{largest:,} spots</b> (over {hexbin.BINNING_THRESHOLD:,}): too sparse "
-                "to analyse one by one, so they're pooled into hexagons - each hexagon's summed counts are "
-                "normalized, clustered and cell-typed, and every spot gets its hexagon's result.")
+            unit_info.object = ""
         else:
             unit_info.object = (
                 f"{where.capitalize()} has {largest:,} cells (at most {hexbin.BINNING_THRESHOLD:,}): they're "
@@ -295,7 +303,8 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         if holder["raw"]:
             normalize_checkbox.visible = True
             normalize_checkbox.name = f"Normalize each {unit_word(False)}'s total counts (normalize_total)"
-            normalize_hint.object = (
+            normalize_hint.object = ""
+            normalize_tip.value = (
                 f"Scales every {unit_word(False)} to the same total. Unticked, {units} with more counts look "
                 "more expressed overall. log1p is applied either way."
                 + (" Single spots stay raw counts." if holder["aggregated"] else ""))
@@ -306,8 +315,8 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         leiden_checkbox.name = f"Cluster the {units} with Leiden"
         typing_checkbox.name = ("Suggest a cell type for each cluster" if leiden_checkbox.value
                                 else f"Suggest a cell type for each {unit_word(False)}")
-        typing_hint.object = (
-            "Scores a marker database's genes (with decoupler) and names the best match, or <i>Unknown</i>. "
+        typing_tip.value = (
+            "Scores a marker database's genes (with decoupler) and names the best match, or Unknown. "
             + ("Each cluster is compared with all the others. " if leiden_checkbox.value
                else f"Without a clustering, each {unit_word(False)} gets the type it scores highest for. ")
             + "A rough first guess - check it against known markers.")
@@ -372,7 +381,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
                 open_status.object = f"**Cell typing unavailable:** {exc}"
 
     def update_visibility():
-        typing_hint.visible = typing_options.visible = typing_checkbox.value
+        typing_options.visible = typing_checkbox.value
         gene_filter_card.visible = leiden_checkbox.value or typing_checkbox.value
         update_texts()
 
@@ -839,10 +848,6 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
     return pn.Column(
         pn.Row(pn.pane.Markdown("# Spatial Transcriptomics Visualizer", margin=(0, 10)), window_btn, margin=0),
         window_status,
-        "Enter the path to an AnnData `.h5ad` file - spatial (coordinates in an `adata.obsm` entry, "
-        "e.g. `obsm['spatial']`) or single-cell - a Seurat object (v4 or v5) saved with `saveRDS` as `.rds`, "
-        "or a Xenium output folder (or its `experiment.xenium` file): its segmented cells, with their outlines, "
-        "transcripts and morphology image on the Spatial tab. Add more files to load several samples together.",
         pn.Column(file_list.layout, pn.Row(load_btn, margin=(0, 10)), status, width=780, margin=0),
         pool_step,
         steps,

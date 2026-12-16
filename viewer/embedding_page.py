@@ -148,7 +148,6 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
     comp_z = pn.widgets.Select(name="Z", options=[], width=80, visible=False)
     drag_mode = pn.widgets.RadioButtonGroup(options=[_PAN, _LASSO], value=_PAN, button_type="primary",
                                             button_style="outline", sizing_mode="stretch_width")
-    drag_hint = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 5))
     reset_btn = pn.widgets.Button(name="Reset the view", button_type="light", sizing_mode="stretch_width")
     point_size = pn.widgets.FloatSlider(name="Point size (px)", start=0.5, end=15, step=0.5,
                                         value=_default_point_size(n), sizing_mode="stretch_width")
@@ -160,14 +159,16 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
     compute_on = pn.widgets.Select(name="Compute on", options=[_ALL_CELLS], value=_ALL_CELLS,
                                    sizing_mode="stretch_width",
                                    description="All cells, or only the cells of one lasso selection")
-    compute_hint = pn.pane.HTML(
-        f"Computed on the normalized expression (highly variable genes, background genes left out); PCA "
-        f"makes {embeddings.N_PCS} components, UMAP and t-SNE as many as set under <b>parameters</b> below "
-        f"({embeddings.N_COMPONENTS} by default: shown in 2-D, or 3-D with the 3D button), from the first "
-        "principal components (the file's own <code>X_pca</code> if it has "
-        "one). On a selection: a new PCA of only its cells, on the genes most variable among them; the "
-        "other cells are left out of that embedding. t-SNE is slow on more than ~100,000 cells.",
-        styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 5))
+    compute_heading = pn.Row(
+        pn.pane.HTML("<b>Compute</b>", margin=(6, 5, 0, 5), styles={"font-size": "13px"}),
+        pn.widgets.TooltipIcon(value=(
+            f"Computed on the normalized expression (highly variable genes, background genes left out); PCA "
+            f"makes {embeddings.N_PCS} components, UMAP and t-SNE as many as set under parameters below "
+            f"({embeddings.N_COMPONENTS} by default: shown in 2-D, or 3-D with the 3D button), from the first "
+            "principal components (the file's own X_pca if it has one). On a selection: a new PCA of only its "
+            "cells, on the genes most variable among them; the other cells are left out of that embedding. "
+            "t-SNE is slow on more than ~100,000 cells."), margin=(8, 0, 0, -8)),
+        margin=0)
     n_components = pn.widgets.IntInput(
         name="Components (UMAP, t-SNE)", value=embeddings.N_COMPONENTS, start=2, end=10, step=1,
         sizing_mode="stretch_width",
@@ -187,12 +188,12 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
                                        description="Roughly how many neighbors each cell keeps close")
     for w in (n_components, n_pcs, n_neighbors, min_dist, perplexity):
         keep_filled(w)
-    params_reset = pn.widgets.Button(name="Back to the defaults", button_type="light", sizing_mode="stretch_width",
-                                     margin=(4, 5))
+    params_reset = pn.widgets.Button(
+        name="Back to the defaults", button_type="light", sizing_mode="stretch_width", margin=(4, 5),
+        description=(f"Defaults: {embeddings.N_COMPONENTS} components, {embeddings.N_PCS_USED} PCs; UMAP "
+                     f"{embeddings.N_NEIGHBORS} neighbors, min_dist {embeddings.MIN_DIST:g}; t-SNE perplexity "
+                     f"{embeddings.PERPLEXITY:g} (scanpy's)."))
     params_card = Collapsible(
-        pn.pane.HTML(f"Defaults: {embeddings.N_COMPONENTS} components, {embeddings.N_PCS_USED} PCs; UMAP {embeddings.N_NEIGHBORS} neighbors, "
-                     f"min_dist {embeddings.MIN_DIST:g}; t-SNE perplexity {embeddings.PERPLEXITY:g} (scanpy's).",
-                     styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5)),
         pn.Row(n_components, n_pcs, sizing_mode="stretch_width", margin=0), pn.Row(n_neighbors, min_dist, sizing_mode="stretch_width", margin=0), perplexity, params_reset,
         title="UMAP / t-SNE parameters", collapsed=True, margin=(4, 5),
     )
@@ -202,13 +203,12 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
     tt_seconds = pn.widgets.IntSlider(name="Speed: seconds per full turn", start=3, end=60, step=1, value=12,
                                       sizing_mode="stretch_width")
     tt_format = pn.widgets.Select(name="Format", options=list(figure_export.VIDEO_FORMATS), value="MP4", width=80)
-    tt_button = pn.widgets.Button(name="Save turntable video…", button_type="light", sizing_mode="stretch_width",
-                                  margin=(22, 5, 5, 5))
+    tt_button = pn.widgets.Button(
+        name="Save turntable video…", button_type="light", sizing_mode="stretch_width", margin=(22, 5, 5, 5),
+        description="One full 360° turn of the cells, starting from the view shown now (colors and legend as "
+                    "Save figure…; selection outlines aren't drawn).")
     tt_status = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5))
     turntable_card = Collapsible(
-        pn.pane.HTML("One full 360° turn of the cells, starting from the view shown now (colors and legend as "
-                     "<b>Save figure…</b>; selection outlines aren't drawn).",
-                     styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5)),
         tt_direction, tt_seconds, pn.Row(tt_format, tt_button, sizing_mode="stretch_width", margin=0), tt_status,
         title="Turntable video", collapsed=True, margin=(4, 5),
     )
@@ -352,11 +352,7 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
         if key is None:
             header.object = ("<i>No embedding to show yet: compute one (PCA, UMAP or t-SNE) in the sidebar.</i>")
             return
-        what = f"<b>{html.escape(key)}</b>" + (" in 3-D" if is3d() else "")
-        line = f"{what} · {n:,} cells · {controls.coloring_summary_html()}"
-        if selections_panel.store.items:
-            line += "<br>" + selections_panel.header_html()
-        header.object = line
+        header.object = ""
 
     def get_dataset():
         return ds
@@ -454,11 +450,6 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
             return
         fig.toolbar.active_drag = {_ROTATE: None, _PAN: pan_tool, _LASSO: lasso}[mode]
         selections_panel.draw_toggle_state(mode == _LASSO)
-        drag_hint.object = {
-            _ROTATE: "Drag to turn the cells in 3-D; the mouse wheel zooms.",
-            _PAN: "Dragging pans the view; the mouse wheel zooms.",
-            _LASSO: "Drag around cells to select them (see <b>Selections</b> below).",
-        }[mode]
         queue_flags()
 
     drag_mode.param.watch(use_drag_mode, "value")
@@ -618,11 +609,11 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
         leiden_status = pn.pane.Markdown("", margin=(0, 5))
         typing_results = pn.pane.HTML("", sizing_mode="stretch_width", margin=(4, 5))
         rerun_select = pn.widgets.Select(name="Clustering", options=[], sizing_mode="stretch_width")
-        rerun_btn = pn.widgets.Button(name="Re-run cell typing", width=150, margin=(23, 5, 5, 5))
+        rerun_btn = pn.widgets.Button(
+            name="Re-run cell typing", width=150, margin=(23, 5, 5, 5),
+            description="Re-runs cell typing on an existing clustering, e.g. after editing marker sets on "
+                        "the Cell types tab - no need to re-run Leiden.")
         rerun_row = pn.Column(
-            pn.pane.HTML("Re-run cell typing on an existing clustering, e.g. after editing marker sets on "
-                         "the <b>Cell types</b> tab - no need to re-run Leiden.",
-                         styles=HINT_STYLE, sizing_mode="stretch_width", margin=(8, 5, 0, 5)),
             pn.Row(rerun_select, rerun_btn, sizing_mode="stretch_width"), sizing_mode="stretch_width", margin=0)
 
         def refresh_rerun_options():
@@ -686,8 +677,6 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
         if ds.celltype_results:  # e.g. from the load page: show it
             typing_results.object = results_html(list(ds.celltype_results.values())[-1])
         leiden_card = Collapsible(
-            pn.pane.HTML("Clusters and cell-types the individual cells. The result is added as a new "
-                         "field to color by.", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5)),
             state.gene_filter.layout, typing.layout,
             pn.Row(leiden_resolution, leiden_btn, sizing_mode="stretch_width"),
             leiden_status, rerun_row, typing_results,
@@ -706,11 +695,11 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
     embedding_card = Collapsible(
         embed_select, dims, pn.Row(comp_x, comp_y, comp_z, margin=0),
         pn.pane.HTML("<b>Dragging on the plot</b>", margin=(6, 5, 0, 5), styles={"font-size": "13px"}),
-        drag_mode, drag_hint, reset_btn, turntable_box,
-        pn.pane.HTML("<b>Compute</b>", margin=(6, 5, 0, 5), styles={"font-size": "13px"}),
+        drag_mode, reset_btn, turntable_box,
+        compute_heading,
         compute_on,
         pn.Row(pca_btn, umap_btn, tsne_btn, sizing_mode="stretch_width", margin=0),
-        compute_status, compute_hint, params_card, point_size, opacity,
+        compute_status, params_card, point_size, opacity,
         title="Embedding", collapsed=False,
     )
     controls.layout.min_height = _MIN_COLORING_HEIGHT
@@ -885,6 +874,7 @@ class _SelectionsPanel:
         self.empty_hint = pn.pane.HTML(
             "No selections yet: turn on <b>Select cells</b> and drag around cells on the plot - in 2-D or 3-D.",
             styles=HINT_STYLE, sizing_mode="stretch_width", margin=(4, 5))
+        self._compared_first_two = False
         self.card = Collapsible(
             self.draw_toggle, self.target, self.empty_hint, self.list_box, self.only_selected, self.show_outlines,
             self.save_btn,
@@ -906,11 +896,6 @@ class _SelectionsPanel:
         if not self.only_selected.value or not self.store.items:
             return colors
         return np.where(self.store.mask(), colors, GRAY_RGBA).astype(np.uint32)
-
-    def header_html(self) -> str:
-        parts = [f"<span style='color:{s.color}'>■</span> <b>{html.escape(s.name)}</b> ({len(s.cells):,})"
-                 for s in self.store.items]
-        return f"<span style='color:#555;font-size:13px'>Selections: {', '.join(parts)}</span>"
 
     def refresh_outlines(self):
         """Outlines each selection's cells where they're drawn now (any embedding, 2-D or the
@@ -954,6 +939,10 @@ class _SelectionsPanel:
                 w.value = names[min(default, len(names) - 1)]
         if self.sel_a.value == self.sel_b.value and len(names) > 1:
             self.sel_b.value = next(x for x in names if x != self.sel_a.value)
+        if len(names) > 1 and not self._compared_first_two:  # once, when the second one appears
+            self._compared_first_two = True
+            self.sel_a.value, self.sel_b.value = names[0], names[1]
+            self.comparison.value = next(k for k, v in _COMPARISONS.items() if v == de.A_VS_B)
         self.refresh_outlines()
         self._update_de_widgets()
 
@@ -1012,6 +1001,7 @@ class _SelectionsPanel:
         target = self.target.value
         to = target.removeprefix("Add to ") if target != _NEW else None
         sel = self.store.add(np.flatnonzero(inside), to)
+        self.draw_toggle.value = False  # one lasso, one selection: back to panning / turning
         self.card.collapsed = False
         self._changed()
         self.status.object = (f"{'Grew' if to else 'Made'} <b>{html.escape(sel.name)}</b>: {len(sel.cells):,} cells."

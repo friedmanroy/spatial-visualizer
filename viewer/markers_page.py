@@ -316,17 +316,19 @@ def build_markers_page(state) -> pn.viewable.Viewable:
 
     hint = lambda text: pn.pane.HTML(text, styles=HINT_STYLE, sizing_mode="stretch_width")
     page = pn.Column(
-        "### Your marker gene sets",
-        hint(
-            "Each row is a cell type you added and the marker genes that identify it. <b>Edit a gene list</b> by "
-            "double-clicking it, <b>untick On</b> to leave a type out, or tick rows on the left to "
-            f"delete them or view them as a pathway. Types need at least {celltyping.MIN_MARKERS} of their "
-            "markers measured in this data to be scored (⚠ = fewer); unmeasured markers are listed in gray. "
-            "<b>Negative markers</b> (genes a type should <i>not</i> express, e.g. CD3E for B cells) count "
-            "against it with the ULM method (the others leave them out); the databases have none, so add your own. "
-            f"Your sets are saved on this computer (<code>{html.escape(celltyping.CUSTOM_MARKERS_PATH)}</code>) "
-            "and used for every dataset."
+        pn.Row(
+            pn.pane.Markdown("### Your marker gene sets", margin=(5, 10, 0, 10)),
+            pn.widgets.TooltipIcon(value=(
+                "Tick rows on the left to delete them or view them as a pathway. Types need at least "
+                f"{celltyping.MIN_MARKERS} of their markers measured in this data to be scored (⚠ = fewer); "
+                "unmeasured markers are listed in gray. Negative markers (genes a type should not express, "
+                "e.g. CD3E for B cells) count against it with the ULM method (the others leave them out); the "
+                "databases have none, so add your own. Your sets are saved on this computer "
+                f"({celltyping.CUSTOM_MARKERS_PATH}) and used for every dataset."), margin=(20, 0, 0, -4)),
+            margin=0,
         ),
+        hint("Your cell types and their marker genes. Double-click a gene list to edit it; untick "
+             "<b>On</b> to leave a type out."),
         settings,
         table,
         pn.Row(delete_btn, pathway_btn),
