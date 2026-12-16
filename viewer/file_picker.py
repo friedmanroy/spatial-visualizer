@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import shutil
 import subprocess
 import sys
 
@@ -30,7 +31,7 @@ from .version import print_exception
 #: Xenium output folder's experiment.xenium (standing for the folder)
 DATA_FILE_PATTERN = "*.h5ad *.rds *.xenium"
 
-# Fallback for non-macOS: plain Tk dialog, in its own process so it owns its main thread.
+# Windows, and Linux without zenity / kdialog: plain Tk dialog, in its own process so it owns its main thread.
 _TK_SCRIPT = r"""
 import sys
 import tkinter as tk
@@ -135,6 +136,64 @@ def _start_directory(current_value: str) -> str | None:
     return cache.get_last_directory()
 
 
+class DialogUnavailable(RuntimeError):
+    """No file dialog could be shown (e.g. on Linux: no zenity / kdialog, and Tk can't open
+    a window). The message says why and that the path can be typed in instead."""
+
+
+#: Linux file dialogs tried before Tk: zenity (GNOME and most others) and kdialog (KDE). They
+#: are the desktop's own dialogs and need nothing from Python, unlike Tk, which a uv- or
+#: system Python may lack (no python3-tk) or can't connect to the display with.
+def _linux_open_commands(file_pattern: str, label: str, start_dir: str | None, multiple: bool) -> list[list[str]]:
+    zenity = ["zenity", "--file-selection", "--title=" + ("Select one or more files" if multiple else "Select a file"),
+              f"--file-filter={label} files | {file_pattern}", "--file-filter=All files | *"]
+    if multiple:
+        zenity += ["--multiple", "--separator=\n"]
+    if start_dir:
+        zenity.append("--filename=" + os.path.join(start_dir, ""))
+    kdialog = ["kdialog", "--getopenfilename", start_dir or os.path.expanduser("~"),
+               f"{file_pattern}|{label} files"]
+    if multiple:
+        kdialog += ["--multiple", "--separate-output"]
+    return [zenity, kdialog]
+
+
+def _linux_save_commands(default_name: str, start_dir: str | None) -> list[list[str]]:
+    target = os.path.join(start_dir or os.path.expanduser("~"), default_name)
+    return [["zenity", "--file-selection", "--save", "--title=Save figure as", "--filename=" + target],
+            ["kdialog", "--getsavefilename", target]]
+
+
+def _run_dialogs(commands: list[list[str]]) -> str | None:
+    """Runs the first dialog command that works; returns its output ("" if cancelled).
+    Raises DialogUnavailable if none could be shown."""
+    problems = []
+    for cmd in commands:
+        if os.path.basename(cmd[0]) in ("zenity", "kdialog") and shutil.which(cmd[0]) is None:
+            continue
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True)
+        except OSError as exc:
+            problems.append(f"{os.path.basename(cmd[0])}: {exc}")
+            continue
+        if result.returncode == 0:
+            return result.stdout
+        name = os.path.basename(cmd[0])
+        # Cancelling: osascript fails with error -128; zenity and kdialog exit with 1.
+        if (name == "osascript" and "-128" in result.stderr) or (name in ("zenity", "kdialog")
+                                                                  and result.returncode == 1):
+            return ""
+        problems.append(f"{name}: {result.stderr.strip().splitlines()[-1] if result.stderr.strip() else 'failed'}")
+    if sys.platform.startswith("linux"):
+        hint = ("To get the Browse button working, install zenity "
+                "('sudo apt install zenity', 'sudo dnf install zenity', ...).")
+    else:
+        hint = ""
+    detail = "; ".join(problems) or "no file dialog program found"
+    raise DialogUnavailable(f"The file dialog couldn't be opened ({detail}). Type or paste the "
+                            f"path into the text box instead. {hint}".strip())
+
+
 def _pick_file_blocking(file_pattern: str, start_dir: str | None) -> str | None:
     paths = _pick_files_blocking(file_pattern, start_dir, multiple=False)
     return paths[0] if paths else None
@@ -146,18 +205,26 @@ def _pick_files_blocking(file_pattern: str, start_dir: str | None, multiple: boo
             cmd = ["osascript", "-e", _OSASCRIPT_MULTI] + ([start_dir] if start_dir else [])
         else:
             cmd = ["osascript", "-e", _OSASCRIPT_IN_DIR, start_dir] if start_dir else ["osascript", "-e", _OSASCRIPT]
+        commands = [cmd]
     else:
         # Tk takes several patterns space-separated: "*.h5ad *.rds" -> "H5AD / RDS files".
         label = " / ".join(p.lstrip("*.").upper() for p in file_pattern.split()) or "Data"
-        cmd = [sys.executable, "-c", _TK_MULTI_SCRIPT if multiple else _TK_SCRIPT, file_pattern, label,
-               start_dir or ""]
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        # osascript exits non-zero with error -128 when the user cancels - not a failure.
-        if "-128" not in result.stderr:
-            print(f"File dialog failed: {result.stderr.strip()}", file=sys.stderr)
-        return []
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        commands = [[sys.executable, "-c", _TK_MULTI_SCRIPT if multiple else _TK_SCRIPT, file_pattern, label,
+                     start_dir or ""]]
+        if sys.platform.startswith("linux"):
+            commands = _linux_open_commands(file_pattern, label, start_dir, multiple) + commands
+    output = _run_dialogs(commands)
+    return [line.strip() for line in (output or "").splitlines() if line.strip()]
+
+
+def _notify_unavailable(exc: DialogUnavailable):
+    """Shows why the dialog didn't open, in the page, instead of the Browse button seeming
+    to do nothing."""
+    print(str(exc), file=sys.stderr)
+    try:
+        pn.state.notifications.warning(str(exc), duration=0)
+    except Exception:  # no page to show it on - it's on the console above
+        pass
 
 
 async def ask_open_paths(file_pattern: str, current_value: str = "", busy=None) -> list[str]:
@@ -169,7 +236,11 @@ async def ask_open_paths(file_pattern: str, current_value: str = "", busy=None) 
         "The file dialog is a separate window - if you don't see it, it may be behind the browser. "
         "Shift- or cmd-click to pick several files.",
     ) if busy is not None else contextlib.nullcontext()):
-        paths = await asyncio.to_thread(_pick_files_blocking, file_pattern, start_dir)
+        try:
+            paths = await asyncio.to_thread(_pick_files_blocking, file_pattern, start_dir)
+        except DialogUnavailable as exc:
+            _notify_unavailable(exc)
+            return []
     if paths:
         remember_folder_of(paths[0])
     return paths
@@ -178,17 +249,14 @@ async def ask_open_paths(file_pattern: str, current_value: str = "", busy=None) 
 def _save_path_blocking(default_name: str, start_dir: str | None) -> str | None:
     if sys.platform == "darwin":
         script = _OSASCRIPT_SAVE_IN_DIR if start_dir else _OSASCRIPT_SAVE
-        cmd = ["osascript", "-e", script, default_name] + ([start_dir] if start_dir else [])
+        commands = [["osascript", "-e", script, default_name] + ([start_dir] if start_dir else [])]
     else:
         extension = os.path.splitext(default_name)[1]
-        cmd = [sys.executable, "-c", _TK_SAVE_SCRIPT, extension, extension.lstrip(".").upper(),
-               default_name, start_dir or ""]
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        if "-128" not in result.stderr:  # -128: the user cancelled
-            print(f"Save dialog failed: {result.stderr.strip()}", file=sys.stderr)
-        return None
-    return result.stdout.strip() or None
+        commands = [[sys.executable, "-c", _TK_SAVE_SCRIPT, extension, extension.lstrip(".").upper(),
+                     default_name, start_dir or ""]]
+        if sys.platform.startswith("linux"):
+            commands = _linux_save_commands(default_name, start_dir) + commands
+    return (_run_dialogs(commands) or "").strip() or None
 
 
 async def ask_save_path(default_name: str, busy=None) -> str | None:
@@ -201,7 +269,11 @@ async def ask_save_path(default_name: str, busy=None) -> str | None:
         "Waiting for you to choose where to save...",
         "The save dialog is a separate window - if you don't see it, it may be behind the browser.",
     ) if busy is not None else contextlib.nullcontext()):
-        path = await asyncio.to_thread(_save_path_blocking, default_name, start_dir)
+        try:
+            path = await asyncio.to_thread(_save_path_blocking, default_name, start_dir)
+        except DialogUnavailable as exc:
+            _notify_unavailable(exc)
+            return None
     if path:
         try:
             cache.set_setting("last_save_directory", os.path.dirname(os.path.abspath(path)))
@@ -239,6 +311,9 @@ def build_path_picker(
                 "The file dialog is a separate window - if you don't see it, it may be behind the browser.",
             ) if busy is not None else contextlib.nullcontext()):
                 path = await asyncio.to_thread(_pick_file_blocking, file_pattern, start_dir)
+        except DialogUnavailable as exc:
+            _notify_unavailable(exc)
+            return
         except Exception:
             print_exception()
             return

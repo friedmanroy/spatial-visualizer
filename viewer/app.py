@@ -36,7 +36,9 @@ def _dispatch_error(exc: BaseException):
 
 
 def build() -> pn.viewable.Viewable:
-    pn.extension("tabulator")  # the Cell types tab's editable table needs its JS loaded up front
+    # tabulator: the Cell types tab's editable table needs its JS loaded up front;
+    # notifications: tells the user when a file dialog can't be opened (viewer.file_picker)
+    pn.extension("tabulator", notifications=True)
     state = AppState()
     state.busy = BusyOverlay()
     state.de_dialog = DEDialog(state.busy)
