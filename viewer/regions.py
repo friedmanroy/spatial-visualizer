@@ -61,6 +61,60 @@ def cells_in_polygon(coords: np.ndarray, xs, ys) -> np.ndarray:
     return out
 
 
+#: a lasso outline is simplified to at most this many corner points (each one a handle
+#: when the outline is edited)
+MAX_OUTLINE_POINTS = 60
+#: ...dropping only corners closer than this fraction of the outline's size (its bounding
+#: box's diagonal) to the simplified line, at first: well under a cell on usual regions
+_SIMPLIFY_TOLERANCE = 0.004
+
+
+def _simplify_open(pts: np.ndarray, tol: float) -> np.ndarray:
+    """Ramer-Douglas-Peucker: indices of `pts` kept (the two ends always)."""
+    keep = np.zeros(len(pts), dtype=bool)
+    keep[[0, -1]] = True
+    stack = [(0, len(pts) - 1)]
+    while stack:
+        i, j = stack.pop()
+        if j <= i + 1:
+            continue
+        a, b = pts[i], pts[j]
+        seg = b - a
+        length = np.hypot(*seg)
+        mid = pts[i + 1:j] - a
+        if length == 0:
+            dist = np.hypot(mid[:, 0], mid[:, 1])
+        else:
+            dist = np.abs(seg[0] * mid[:, 1] - seg[1] * mid[:, 0]) / length
+        k = int(np.argmax(dist))
+        if dist[k] > tol:
+            keep[i + 1 + k] = True
+            stack += [(i, i + 1 + k), (i + 1 + k, j)]
+    return np.flatnonzero(keep)
+
+
+def simplify_outline(xs, ys, max_points: int = MAX_OUTLINE_POINTS) -> tuple[list[float], list[float]]:
+    """The closed outline (xs, ys) with the corners that barely change its shape dropped,
+    keeping at most `max_points` of them."""
+    pts = np.column_stack([np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)])
+    if len(pts) > 1 and np.allclose(pts[0], pts[-1]):
+        pts = pts[:-1]  # the outline closes itself
+    if len(pts) <= 3:
+        return list(map(float, pts[:, 0])), list(map(float, pts[:, 1]))
+    # Split the ring at its first point and the point farthest from it: two open lines.
+    far = int(np.argmax(np.hypot(*(pts - pts[0]).T)))
+    first, second = pts[:far + 1], np.vstack([pts[far:], pts[:1]])
+    tol = float(np.hypot(*np.ptp(pts, axis=0))) * _SIMPLIFY_TOLERANCE
+    while True:
+        a = _simplify_open(first, tol)
+        b = _simplify_open(second, tol)
+        kept = np.vstack([first[a], second[b][1:-1]])
+        if len(kept) <= max_points or tol == 0:
+            break
+        tol *= 1.5
+    return list(map(float, kept[:, 0])), list(map(float, kept[:, 1]))
+
+
 class Regions:
     """The regions drawn on one dataset. Calls each of `listeners` after every change,
     and saves the regions to the dataset's cache file (if it has one)."""
@@ -79,8 +133,10 @@ class Regions:
             if not same_split or saved.get("sample") not in dataset.sample_ids:
                 self._other_saved.append(saved)
                 continue
+            # Outlines saved before they were simplified on drawing get simplified now.
             region = Region(saved["name"], saved["sample"], saved["color"],
-                            [(xs, ys) for xs, ys in saved.get("polygons", [])])
+                            [(xs, ys) if len(xs) <= MAX_OUTLINE_POINTS else simplify_outline(xs, ys)
+                             for xs, ys in saved.get("polygons", [])])
             self._update_cells(region)
             self.items.append(region)
         self._next_number = len(self.items) + 1
@@ -117,10 +173,24 @@ class Regions:
         if region is None:
             region = Region(self._new_name(), sample, self._new_color())
             self.items.append(region)
-        region.polygons.append((list(xs), list(ys)))
+        region.polygons.append(simplify_outline(xs, ys))
         self._update_cells(region)
         self._changed()
         return region
+
+    def set_polygons(self, name: str, polygons: list[tuple[list[float], list[float]]]):
+        """Replaces the region's outlines (after they were edited on the plot); a region
+        left without any outline of 3 or more corners is removed."""
+        region = self.get(name)
+        if region is None:
+            return
+        polygons = [(list(map(float, xs)), list(map(float, ys))) for xs, ys in polygons if len(xs) >= 3]
+        if not polygons:
+            self.remove(name)
+            return
+        region.polygons = polygons
+        self._update_cells(region)
+        self._changed()
 
     def remove(self, name: str):
         self.items = [r for r in self.items if r.name != name]

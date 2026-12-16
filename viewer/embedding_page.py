@@ -25,8 +25,9 @@ from bokeh.models import (Arrow, ColumnDataSource, CustomJS, LabelSet, LassoSele
                           PanTool, WheelZoomTool)
 from bokeh.plotting import figure
 
-from . import clustering, de, embeddings, figure_export, hover
+from . import clustering, de, embeddings, figure_export, hover, spatial_plot
 from . import regions as regions_mod
+from .regions_panel import set_outline_data
 from .celltype_controls import results_html
 from .collapsible import Collapsible
 from .color_controls import HINT_STYLE, _SWATCH_CSS, _SWATCH_SIZE, ColorControls, keep_filled
@@ -220,6 +221,7 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
     fig = figure(tools="pan,wheel_zoom,box_zoom,reset,save", match_aspect=True, output_backend="webgl",
                  sizing_mode="stretch_both", toolbar_location="above")
     fig.toolbar.active_scroll = fig.select_one(WheelZoomTool)
+    spatial_plot.keep_scale_on_resize(fig)
     fig.grid.visible = False
     fig.xaxis.visible = fig.yaxis.visible = False  # an embedding's axes and their values mean little
     pan_tool = fig.select_one(PanTool)
@@ -916,8 +918,8 @@ class _SelectionsPanel:
             labels["y"].append(float(pys.max()))
             labels["text"].append(name)
             labels["color"].append(color)
-        self.outline_source.data = {"xs": xs, "ys": ys, "color": colors}
-        self.label_source.data = labels
+        set_outline_data((self.outline_source, {"xs": xs, "ys": ys, "color": colors}),
+                         (self.label_source, labels))
 
     def figure_regions(self) -> list[tuple[str, str, list]]:
         """The outlines as drawn, for figure_export."""
@@ -935,8 +937,8 @@ class _SelectionsPanel:
         names = self.store.names()
         for w, default in ((self.sel_a, 0), (self.sel_b, 1)):
             w.options = names
-            if w.value not in names and names:
-                w.value = names[min(default, len(names) - 1)]
+            if w.value not in names:
+                w.value = names[min(default, len(names) - 1)] if names else None
         if self.sel_a.value == self.sel_b.value and len(names) > 1:
             self.sel_b.value = next(x for x in names if x != self.sel_a.value)
         if len(names) > 1 and not self._compared_first_two:  # once, when the second one appears

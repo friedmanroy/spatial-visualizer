@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
+from bokeh.models import CustomJS
 from bokeh.plotting import figure
 from sklearn.neighbors import NearestNeighbors
 
@@ -139,7 +140,34 @@ def make_figure(title: str = "Spatial view") -> figure:
     fig.xgrid.visible = False
     fig.ygrid.visible = False
     fig.axis.visible = False
+    keep_scale_on_resize(fig)
     return fig
+
+
+#: When the plot changes size (a line above it appears or goes, the window is resized),
+#: keeps a view the user panned or zoomed at the same scale and center, showing more or
+#: less around it. Bokeh itself keeps such a view's ranges, which stretches the picture
+#: out of its 1:1 aspect; a view nobody moved yet is refitted by Bokeh anyway.
+_KEEP_SCALE_JS = """
+const sizes = window._svPlotSizes || (window._svPlotSizes = {});
+const w = fig.inner_width, h = fig.inner_height;
+const last = sizes[fig.id];
+if (!(w > 0 && h > 0)) return;  // hidden (e.g. another tab): keep the last real size
+sizes[fig.id] = {w, h};
+if (last == null || (last.w === w && last.h === h)) return;
+for (const [r, was, now] of [[fig.x_range, last.w, w], [fig.y_range, last.h, h]]) {
+    if (!r.have_updated_interactively || was === now) continue;
+    const mid = (r.start + r.end) / 2, half = (r.end - r.start) / 2 * now / was;
+    r.setv({start: mid - half, end: mid + half});
+}
+"""
+
+
+def keep_scale_on_resize(fig) -> None:
+    """Attaches _KEEP_SCALE_JS to `fig`."""
+    cb = CustomJS(args={"fig": fig}, code=_KEEP_SCALE_JS)
+    fig.js_on_change("inner_width", cb)
+    fig.js_on_change("inner_height", cb)
 
 
 #: images larger than this (px, longest side) are strided down before being sent to the

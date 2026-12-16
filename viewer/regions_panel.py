@@ -11,7 +11,7 @@ import html
 import numpy as np
 import panel as pn
 from bokeh.events import SelectionGeometry
-from bokeh.models import ColumnDataSource, LassoSelectTool, PanTool
+from bokeh.models import ColumnDataSource, CustomJS, LassoSelectTool, PanTool, PolyEditTool
 
 from .tooltips import with_tooltip
 from .collapsible import Collapsible
@@ -22,6 +22,66 @@ from .colors import GRAY_RGBA
 from .state import top_k_per_row
 from .version import print_exception
 
+
+def set_outline_data(*updates: tuple[ColumnDataSource, dict]) -> None:
+    """Sets each (source, data) in a browser message of its own, after the one the current
+    callback sends. Outlines and labels are drawn from a varying number of items: when that
+    number shrinks in the same message as a change to the sidebar's layout, the browser
+    redraws the plot before it has re-read the data and throws, dropping the rest of that
+    message (e.g. "Clear all" left the buttons enabled and the old names in the dropdowns)."""
+    def apply():
+        for source, data in updates:
+            source.data = data
+
+    doc = pn.state.curdoc
+    if doc is None or doc.session_context is None:
+        apply()
+    else:
+        doc.add_next_tick_callback(apply)
+
+#: Bokeh's PolyEditTool keeps redrawing the corners of the outline it last showed whenever
+#: the outlines change - also after its editing is turned off, and failing once that
+#: outline is gone (a region deleted). Patched once, when editing is first turned on.
+#: Bokeh also shows the first outline under the pointer; this shows the smallest.
+_SAFE_POLY_EDIT_JS = """
+const proto = tool.default_view.prototype;
+if (proto._svSafe) return;
+proto._svSafe = true;
+const update = proto._update_vertices;
+proto._update_vertices = function (renderer) {
+    const xs = renderer.data_source.data.xs;
+    if (!this.model.active || this._cur_index == null || xs == null || this._cur_index >= xs.length) {
+        this._cur_index = null;
+        this._selected_renderer = null;
+        this._drawing = false;
+        this._set_vertices([], []);
+        return;
+    }
+    return update.call(this, renderer);
+};
+// Where outlines overlap, the press picks the smallest one under it (the inner region),
+// not the first drawn.
+const show = proto._show_vertices;
+proto._show_vertices = function (ev) {
+    show.call(this, ev);
+    const renderer = this.model.renderers[0];
+    const picked = renderer.data_source.selected.indices;
+    if (picked.length < 2) return;
+    const {xs, ys} = renderer.data_source.data;
+    const area = (i) => {
+        let a = 0;
+        for (let k = 0, n = xs[i].length; k < n; k++) {
+            const j = (k + 1) % n;
+            a += xs[i][k] * ys[i][j] - xs[i][j] * ys[i][k];
+        }
+        return Math.abs(a);
+    };
+    const best = picked.reduce((b, i) => area(i) < area(b) ? i : b);
+    renderer.data_source.selected.indices = [best];
+    this._cur_index = best;
+    this._update_vertices(renderer);
+};
+"""
 _NEW_REGION = "A new region"
 #: a click of "Clear all" must be followed by another within this long (ms) to clear
 _CONFIRM_MS = 4000
@@ -61,7 +121,7 @@ class RegionsPanel:
         self._pan = fig.select_one(PanTool)
         self._fig = fig
         fig.on_event(SelectionGeometry, self._on_lasso)
-        self._outline_source = ColumnDataSource({"xs": [], "ys": [], "color": []})
+        self._outline_source = ColumnDataSource({"xs": [], "ys": [], "color": [], "row": []})
         self._label_source = ColumnDataSource({"x": [], "y": [], "name": [], "color": []})
         # A white halo under each colored outline, so it shows on cells of its own color too.
         self._halos = fig.patches("xs", "ys", source=self._outline_source, fill_alpha=0,
@@ -71,6 +131,18 @@ class RegionsPanel:
         self._labels = fig.text("x", "y", text="name", source=self._label_source, text_color="color",
                                 text_font_size="13px", text_font_style="bold", text_align="center",
                                 text_baseline="middle", text_outline_color="white")
+        # Editing the outlines: their corners, as handles to drag (see _on_edit_toggle).
+        self._vertex_source = ColumnDataSource({"x": [], "y": []})
+        vertices = fig.scatter("x", "y", source=self._vertex_source, size=10, fill_color="white",
+                               line_color="#222", line_width=1.5)
+        self.poly_edit = PolyEditTool(renderers=[self._outlines], vertex_renderer=vertices,
+                                      description="Edit region outlines")
+        fig.add_tools(self.poly_edit)
+        fig.toolbar.js_on_change("active_multi", CustomJS(args={"tool": self.poly_edit}, code=_SAFE_POLY_EDIT_JS))
+        # Which region and which of its outlines each row of _outline_source is.
+        self._rows: list[tuple[str, int]] = []
+        self._edit_timer = None
+        self._outline_source.on_change("data", self._on_outline_edit)
 
         # -- the sidebar card ------------------------------------------------------
         self.draw_toggle = pn.widgets.Toggle(
@@ -81,6 +153,19 @@ class RegionsPanel:
             self.draw_toggle, "Regions are saved with this file and come back next time it's opened.",
             sizing_mode="stretch_width")
         self.draw_toggle.param.watch(self._on_draw_toggle, "value")
+        self.edit_toggle = pn.widgets.Toggle(
+            name="✥ Edit outlines", button_type="primary", button_style="outline",
+            sizing_mode="stretch_width", margin=(2, 5, 2, 5), disabled=True,
+        )
+        edit_row, _ = with_tooltip(
+            self.edit_toggle,
+            "Press and hold on a region to show its corners, then drag them. Click a corner and "
+            "press Backspace to delete it. Press and hold on a corner to add corners after it: "
+            "click to place each, Esc to stop. Clicking a region (without its corners shown) and "
+            "pressing Backspace deletes that outline. The region's cells are found again after "
+            "each change.",
+            sizing_mode="stretch_width")
+        self.edit_toggle.param.watch(self._on_edit_toggle, "value")
         self.lasso_target = pn.widgets.Select(
             name="Each lasso draws", options=[_NEW_REGION], value=_NEW_REGION, sizing_mode="stretch_width",
             description="Pick a region to grow it with the next lassos, e.g. to cover a ring or "
@@ -135,7 +220,7 @@ class RegionsPanel:
         # Set to region A vs region B once, when the second region appears (a later choice stays).
         self._compared_first_two = False
         self.card = Collapsible(
-            draw_row, self.lasso_target, self.empty_hint, self.list_box,
+            draw_row, edit_row, self.lasso_target, self.empty_hint, self.list_box,
             self.only_regions, self.show_outlines,
             pn.Row(self.save_btn, self.clear_btn, sizing_mode="stretch_width", margin=0),
             self.status,
@@ -175,21 +260,28 @@ class RegionsPanel:
         here = self.regions.in_sample(sample)
         xs, ys, colors = [], [], []
         lx, ly, names, label_colors = [], [], [], []
+        rows = []
         for r in here:
-            for pxs, pys in r.polygons:
+            for i, (pxs, pys) in enumerate(r.polygons):
                 xs.append(np.asarray(pxs)), ys.append(np.asarray(pys)), colors.append(r.color)
+                rows.append((r.name, i))
             # Name at the middle of the region's largest polygon.
             pxs, pys = max(r.polygons, key=lambda p: np.ptp(p[0]) * np.ptp(p[1]))
             lx.append(float(np.mean([min(pxs), max(pxs)]))), ly.append(float(np.mean([min(pys), max(pys)])))
             names.append(r.name), label_colors.append(r.color)
-        self._outline_source.data = {"xs": xs, "ys": ys, "color": colors}
-        self._label_source.data = {"x": lx, "y": ly, "name": names, "color": label_colors}
+        self._rows = rows
+        set_outline_data((self._outline_source, {"xs": xs, "ys": ys, "color": colors,
+                                                  "row": list(range(len(xs)))}),
+                         (self._label_source, {"x": lx, "y": ly, "name": names, "color": label_colors}))
 
         self.list_box[:] = [self._region_row(r) for r in self.regions.items]
         has = bool(self.regions.items)
         self.empty_hint.visible = not has
         for w in (self.only_regions, self.show_outlines, self.save_btn, self.clear_btn):
             w.disabled = not has
+        self.edit_toggle.disabled = not here
+        if not here and self.edit_toggle.value:
+            self.edit_toggle.value = False
         options = [_NEW_REGION] + [f"Add to {r.name}" for r in here]
         keep = self.lasso_target.value if self.lasso_target.value in options else _NEW_REGION
         self.lasso_target.options = options
@@ -198,8 +290,8 @@ class RegionsPanel:
         for w, default in ((self.region_a, 0), (self.region_b, 1)):
             current = w.value
             w.options = names_all
-            if current not in names_all and names_all:
-                w.value = names_all[min(default, len(names_all) - 1)]
+            if current not in names_all:
+                w.value = names_all[min(default, len(names_all) - 1)] if names_all else None
         if self.region_a.value == self.region_b.value and len(names_all) > 1:
             self.region_b.value = next(n for n in names_all if n != self.region_a.value)
         if len(names_all) > 1 and not self._compared_first_two:
@@ -267,9 +359,70 @@ class RegionsPanel:
             self.on_change()
 
     def _on_draw_toggle(self, event):
+        if event.new and self.edit_toggle.value:
+            self.edit_toggle.value = False
         self._fig.toolbar.active_drag = self.lasso if event.new else self._pan
         if event.new:
             self.card.collapsed = False
+
+    def _on_edit_toggle(self, event):
+        toolbar = self._fig.toolbar
+        if event.new:
+            if self.draw_toggle.value:
+                self.draw_toggle.value = False
+            self.show_outlines.value = True
+            toolbar.active_drag = None
+            toolbar.active_tap = None
+            toolbar.active_multi = self.poly_edit
+            self.status.object = "Press and hold on a region to show its corners."
+        else:
+            toolbar.active_multi = None
+            toolbar.active_drag = self._pan
+            self._vertex_source.data = {"x": [], "y": []}
+
+    def _on_outline_edit(self, attr, old, new):
+        """The browser changed the outlines (PolyEditTool): applied once the edits pause."""
+        if not self.edit_toggle.value:
+            return
+        doc = pn.state.curdoc
+        if doc is None:
+            return self._apply_outline_edits()
+        if self._edit_timer is not None:
+            try:
+                doc.remove_timeout_callback(self._edit_timer)
+            except ValueError:
+                pass
+        self._edit_timer = doc.add_timeout_callback(self._apply_outline_edits, 300)
+
+    def _apply_outline_edits(self):
+        self._edit_timer = None
+        data = self._outline_source.data
+        rows = [int(r) for r in data.get("row", [])]
+        if any(r >= len(self._rows) for r in rows):
+            return  # not an edit of the outlines drawn now
+        # Each region's outlines as the browser has them now (a deleted one is missing).
+        now: dict[str, dict[int, tuple]] = {}
+        for row, xs, ys in zip(rows, data.get("xs", []), data.get("ys", [])):
+            name, i = self._rows[row]
+            now.setdefault(name, {})[i] = (np.asarray(xs, dtype=float), np.asarray(ys, dtype=float))
+        edited: dict[str, list] = {}
+        for name in dict.fromkeys(n for n, _ in self._rows):
+            region = self.regions.get(name)
+            if region is None:
+                continue
+            outlines = now.get(name, {})
+            same = len(outlines) == len(region.polygons) and all(
+                len(xs) == len(region.polygons[i][0]) and np.allclose(xs, region.polygons[i][0])
+                and np.allclose(ys, region.polygons[i][1]) for i, (xs, ys) in outlines.items())
+            if not same:
+                edited[name] = [(list(xs), list(ys)) for _, (xs, ys) in sorted(outlines.items())]
+        for name, polys in edited.items():
+            self.regions.set_polygons(name, polys)
+            region = self.regions.get(name)
+            self.status.object = (
+                f"Edited <b>{html.escape(name)}</b>: {len(region.cells):,} cells. Run differential expression "
+                f"or save as a field again to use the new outline." if region is not None
+                else f"Removed <b>{html.escape(name)}</b>: no outline with 3 or more corners was left.")
 
     def _on_lasso(self, event):
         geometry = event.geometry or {}

@@ -668,8 +668,8 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     fig.js_on_event(Tap, CustomJS(args={"clicks": clicks}, code=_CLICK_JS))
 
     def on_click(attr, old, new):
-        if not new["x"] or not controls.in_gene_view():
-            return
+        if not new["x"] or not controls.in_gene_view() or regions_panel.edit_toggle.value:
+            return  # (clicks while editing region outlines are for the outlines)
         genes = top_genes_at(new["x"][0], new["y"][0], CLICK_GENES)
         if genes:
             controls.set_genes(genes)
