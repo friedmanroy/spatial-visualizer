@@ -134,7 +134,8 @@ class XeniumLayers:
             description="Each transcript (quality score 20 or more) as a dot where it was read: those of the "
                         "genes colored in the Gene view, in their channel's color - or, with no gene colored "
                         "(e.g. coloring by a field), all of them in black. Drawn once at most 'Objects in view "
-                        "at most' of them are in view.",
+                        "at most' transcripts of all genes are in view; zoomed out further, the cells are "
+                        "shown instead.",
         )
         self.tx_size = pn.widgets.IntSlider(name="Transcript dot size (px)", start=1, end=10, value=3,
                                             sizing_mode="stretch_width")
@@ -192,8 +193,7 @@ class XeniumLayers:
     def _sync_cells_hidden(self):
         """Hides the cell markers while the filled cells stand for them, or while zoomed in to
         the transcripts (outline level) - where the filled cells are hidden too - else shows them."""
-        self.tx_level = bool(self.hide_cells.value and len(self.tx_src.data["x"]) > 0
-                             and self._n_cells_view <= self._outline_max())
+        self.tx_level = bool(self.hide_cells.value and len(self.tx_src.data["x"]) > 0)
         filled = self._fill["over"] is not None and self._fill_active(self.get_sample())
         for r in self.fill_images:
             r.visible = not self.tx_level
@@ -380,7 +380,7 @@ class XeniumLayers:
             self.hint.object = "Not shown for a sample moved on the Align image tab."
         else:
             self.hint.object = (f"Outlines are drawn with at most {self._outline_max():,} cells in view, "
-                                f"transcripts with at most {self.view_budget():,} in view.")
+                                f"transcripts with at most {self.view_budget():,} of them (all genes) in view.")
 
     def _outline_max(self) -> int:
         return max(2_000, int(self.view_budget()) // 10)
@@ -462,6 +462,14 @@ class XeniumLayers:
                 self.tx_src.data = {"x": np.zeros(0, np.float32), "y": np.zeros(0, np.float32), "c": np.zeros(0, np.uint32)}
             return
         index, codes, colors, label = req
+        budget = int(self.view_budget())
+        if index.count(box, budget) > budget:  # zoomed out: the cells, not transcripts
+            self._tokens["transcripts"] += 1
+            self._covered["transcripts"] = None
+            self._notes["transcripts"] = f"zoom in to see the transcripts ({label})"
+            if len(self.tx_src.data["x"]):
+                self.tx_src.data = {"x": np.zeros(0, np.float32), "y": np.zeros(0, np.float32), "c": np.zeros(0, np.uint32)}
+            return
         key = (None if codes is None else tuple(int(c) for c in codes), tuple(sorted((colors or {}).items())))
         cov = self._covered["transcripts"]
         if not force and cov is not None and cov[0] == key and _contains(cov[1], box):
@@ -470,15 +478,8 @@ class XeniumLayers:
             n_view = int(np.count_nonzero(_in_box(np.column_stack([d["x"], d["y"]]), box))) if len(d["x"]) else 0
             self._notes["transcripts"] = f"{n_view:,} transcripts ({label}) in view"
             return
-        budget = int(self.view_budget())
         self._tokens["transcripts"] += 1
         token = self._tokens["transcripts"]
-        if index.count_upper(box, codes) > 4 * budget:  # surely too many: don't read them
-            self._covered["transcripts"] = None
-            self._notes["transcripts"] = f"zoom in to see the transcripts ({label})"
-            if len(self.tx_src.data["x"]):
-                self.tx_src.data = {"x": np.zeros(0, np.float32), "y": np.zeros(0, np.float32), "c": np.zeros(0, np.uint32)}
-            return
         wide = _widen(box)
 
         def compute():
@@ -492,13 +493,8 @@ class XeniumLayers:
             if result is None or token != self._tokens["transcripts"]:
                 return
             x, y, g, n_view = result
-            if n_view > budget:
-                self._covered["transcripts"] = None
-                self._notes["transcripts"] = f"{n_view:,} transcripts ({label}) in view · zoom in to see them"
-                x, y, g = x[:0], y[:0], g[:0]
-            else:
-                self._covered["transcripts"] = (key, wide)
-                self._notes["transcripts"] = f"{n_view:,} transcripts ({label}) in view"
+            self._covered["transcripts"] = (key, wide)
+            self._notes["transcripts"] = f"{n_view:,} transcripts ({label}) in view"
             if colors is None:
                 c = np.full(len(x), pack_color("#111111"), dtype=np.uint32)
             else:

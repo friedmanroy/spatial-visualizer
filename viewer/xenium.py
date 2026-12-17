@@ -367,6 +367,20 @@ class TranscriptIndex:
             total += int(self._tile_counts[int(code)][ty0:ty1 + 1, tx0:tx1 + 1].sum())
         return total
 
+    def count(self, box, limit: int) -> int:
+        """How many transcripts (of every gene) are in `box`: exactly while that's near `limit`
+        or under it, else the quick upper bound (already well over it)."""
+        upper = self.count_upper(box)
+        if upper > 4 * limit:
+            return upper
+        x0, x1, y0, y1 = box
+        n = 0
+        for a, b in self._tile_slices(box):
+            if b > a:
+                x, y = np.asarray(self.x[a:b]), np.asarray(self.y[a:b])
+                n += int(np.count_nonzero((x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)))
+        return n
+
     def query(self, box, codes: np.ndarray | None):
         """(x, y, gene code) of the transcripts in `box` - of the genes `codes` only, if given."""
         x0, x1, y0, y1 = box
