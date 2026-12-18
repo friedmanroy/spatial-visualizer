@@ -13,7 +13,7 @@ import pandas as pd
 
 from . import colors as colors_mod
 
-FieldKind = Literal["categorical", "binned_continuous", "unusable"]
+FieldKind = Literal["categorical", "continuous", "unusable"]
 
 # A numeric column with at most this many distinct values is treated like a category
 # (the user's "not categorical, but few unique values" case).
@@ -24,7 +24,6 @@ CHECKBOX_MAX = 60
 # A column whose distinct-value count is at or above this (or close to n_obs) is
 # treated as an identifier and excluded from the "color by" list entirely.
 ID_LIKE_MAX = 2000
-N_BINS = 10
 #: longer columns first have their distinct values counted on about this many evenly spaced rows
 _DISTINCT_SAMPLE = 1_000_000
 
@@ -34,9 +33,11 @@ class FieldSpec:
     name: str
     kind: FieldKind
     categories: list[str] = field(default_factory=list)
-    codes: np.ndarray | None = None  # see _compact_codes; -1 == missing, aligned to adata.obs row order
+    # see _compact_codes; -1 == missing, aligned to adata.obs row order (continuous fields:
+    # 0 where there's a value)
+    codes: np.ndarray | None = None
     colors: dict[str, str] = field(default_factory=dict)
-    bin_edges: np.ndarray | None = None
+    values: np.ndarray | None = None  # continuous fields: float per obs row, NaN == missing
     reason: str | None = None
 
 
@@ -101,37 +102,12 @@ def _classify_numeric_categorical(adata, colname: str, series: pd.Series) -> Fie
     return FieldSpec(name=colname, kind="categorical", categories=labels, codes=codes, colors=palette)
 
 
-def _classify_binned(series: pd.Series) -> FieldSpec:
-    # Upcast to float64: pandas can't build the float16 index pd.cut needs.
-    numeric = pd.Series(
-        pd.to_numeric(series, errors="coerce").to_numpy(dtype=float, na_value=np.nan),
-        index=series.index, name=series.name,
-    )
-    # Equal-count (quantile) bins, so long-tailed fields like total counts don't put
-    # nearly every cell in the lowest bin. Heavily tied values (e.g. many zeros) merge
-    # bins, giving fewer than N_BINS.
-    values = numeric.to_numpy(dtype=float)
-    finite = values[np.isfinite(values)]
-    # overwrite_input: only reorders `finite`, already a copy, rather than copying it again.
-    edges = (np.unique(np.quantile(finite, np.linspace(0, 1, N_BINS + 1), overwrite_input=True))
-             if len(finite) else np.array([]))
-    if len(edges) < 2:  # no values, or all the same: one bin
-        edges = np.array([finite.min(), finite.max()]) if len(finite) else np.array([0.0, 1.0])
-    binned = pd.cut(numeric, bins=edges, include_lowest=True, duplicates="drop")
-    cats = binned.cat.categories
-    # Narrow quantiles can round to the same label; add digits until they're distinct.
-    # (Labels use the edges themselves: include_lowest nudges the first interval's left end.)
-    for digits in range(3, 10):
-        labels = [f"{lo:.{digits}g} – {hi:.{digits}g}" for lo, hi in zip(edges[:-1], edges[1:])]
-        if len(set(labels)) == len(labels):
-            break
-    codes = _compact_codes(binned.cat.codes.to_numpy(), len(labels))
-    palette = colors_mod.assign_sequential_colors(labels)
-    edges = np.array([iv.right for iv in cats], dtype=float)
-    return FieldSpec(
-        name=series.name, kind="binned_continuous", categories=labels,
-        codes=codes, colors=palette, bin_edges=edges,
-    )
+def _classify_continuous(series: pd.Series) -> FieldSpec:
+    """A numeric field with many distinct values: colored along a palette (colors.PALETTES)."""
+    # float32: kept for every continuous column, which adds up on files of millions of cells.
+    values = pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float32, na_value=np.nan)
+    codes = _compact_codes(np.where(np.isfinite(values), 0, -1), 1)
+    return FieldSpec(name=series.name, kind="continuous", codes=codes, values=values)
 
 
 def classify_field(
@@ -166,7 +142,7 @@ def classify_field(
     if is_numeric:
         if nunique <= categorical_max:
             return _classify_numeric_categorical(adata, colname, series)
-        return _classify_binned(series)
+        return _classify_continuous(series)
 
     # Anything else (e.g. datetime): fall back to categorical-like handling if small,
     # else treat as unusable rather than guessing.

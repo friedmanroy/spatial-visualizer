@@ -25,7 +25,6 @@ from dataclasses import dataclass, field
 from importlib import resources
 
 import numpy as np
-import pandas as pd
 import scipy.sparse as sp
 
 from . import clustering, colors as colors_mod, sample_grid, spatial_plot
@@ -320,17 +319,16 @@ def _pathway_values(dataset, name: str, pathways: dict, choice: LevelChoice) -> 
 
 
 def _field_values(dataset, name: str, choice: LevelChoice) -> tuple[np.ndarray, np.ndarray]:
-    """(code per exported hexagon, -1 for none; its share for a category, its mean for a
-    continuous field) - as the Spatial tab shows hexagons with every category selected."""
+    """(code per exported hexagon, -1 for none; its share for a category) - or, for a
+    continuous field, (0, or -1 without a value; its cells' mean) - as the Spatial tab shows
+    hexagons with every category selected."""
     spec = dataset.classify(name)
     level, idx = choice.level, choice.idx
     codes = spec.codes[idx].astype(np.int32)
-    if spec.kind == "binned_continuous":
-        values = pd.to_numeric(dataset.adata.obs[name], errors="coerce").to_numpy(dtype=float, na_value=np.nan)[idx]
-        means = level.mean(values, (codes >= 0) & np.isfinite(values))
-        out = np.minimum(np.searchsorted(spec.bin_edges, means), len(spec.categories) - 1)
-        out = np.where(np.isfinite(means), out, -1)
-        return out[choice.kept].astype(np.int16), means[choice.kept].astype(np.float32)
+    if spec.kind == "continuous":
+        values = spec.values[idx]
+        means = level.mean(values, np.isfinite(values))[choice.kept]
+        return np.where(np.isfinite(means), 0, -1).astype(np.int16), means.astype(np.float32)
     majority, share = level.majority_share(codes)
     return majority[choice.kept].astype(np.int16), share[choice.kept].astype(np.float32)
 
@@ -398,14 +396,25 @@ def build_export(dataset, pathways: dict, options: ExportOptions, report=_no_rep
         report(f"Adding the field {name}")
         spec = dataset.classify(name)
         parts = [_field_values(dataset, name, c) for c in choices]
-        continuous = spec.kind == "binned_continuous"
-        data["fields"].append({
+        continuous = spec.kind == "continuous"
+        entry = {
             "name": name, "continuous": continuous,
             "categories": [str(c) for c in spec.categories],
             "colors": [colors_mod._to_rgb_hex(spec.colors.get(c, colors_mod.GRAY)) for c in spec.categories],
             "codes": _b64(np.concatenate([p[0] for p in parts])),
             ("means" if continuous else "share"): _b64(np.concatenate([p[1] for p in parts])),
-        })
+        }
+        if continuous:
+            # Its palette as chosen in the viewer, and the automatic range over the cells
+            # (colors.continuous_range): of all exported samples, and of each.
+            saved = dataset.color_cache.get_palette(name) if dataset.color_cache is not None else None
+            palette, reverse = saved or (colors_mod.DEFAULT_PALETTE, False)
+            diverging = palette in colors_mod.DIVERGING
+            entry["palette"] = colors_mod.palette_hex(palette, reverse)
+            entry["range"] = colors_mod.continuous_range(
+                np.concatenate([spec.values[c.idx] for c in choices]), diverging)
+            entry["sample_ranges"] = [colors_mod.continuous_range(spec.values[c.idx], diverging) for c in choices]
+        data["fields"].append(entry)
 
     exported = {c.sample for c in choices}
     data["regions"] = [

@@ -24,7 +24,7 @@ from matplotlib import patheffects
 from matplotlib.cm import ScalarMappable
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import PolyCollection
-from matplotlib.colors import BoundaryNorm, ListedColormap
+from matplotlib.colors import ListedColormap, Normalize
 from matplotlib.figure import Figure
 from matplotlib.patches import Patch
 
@@ -68,7 +68,7 @@ class FigureSpec:
     expression: bool = False  # Gene & Pathway view: black background, channel names on top
     channels: dict[str, str] = field(default_factory=dict)  # "R"/"G"/"B" -> gene / pathway name
     legend: list[tuple[str, str]] = field(default_factory=list)  # (category, color) of a categorical field
-    colorbar: tuple[str, list[str], list[float]] | None = None  # (field, bin colors, bin boundaries)
+    colorbar: tuple[str, list[str], tuple[float, float]] | None = None  # (field, palette colors, (low, high))
     regions: list[tuple[str, str, list]] = field(default_factory=list)  # (name, color, [(xs, ys), ...])
     image: tuple[np.ndarray, float, float, float, float] | None = None  # (RGBA uint8, x, y, dw, dh)
     y_down: bool = True  # the y axis points down (spatial coordinates); False: up (embeddings)
@@ -266,11 +266,10 @@ def _draw(spec: FigureSpec, crop: bool = True):
                       fontsize=FONT_SIZE, labelcolor=text_color, borderaxespad=0,
                       ncol=int(np.ceil(len(handles) / 18)))
         elif spec.colorbar is not None:
-            name, colors, bounds = spec.colorbar
+            name, colors, (low, high) = spec.colorbar
             cax = fig.add_axes((1.04, 0.1, 0.04, 0.8))
-            mappable = ScalarMappable(norm=BoundaryNorm(bounds, len(colors)), cmap=ListedColormap(colors))
-            bar = fig.colorbar(mappable, cax=cax, spacing="uniform", ticks=bounds)
-            bar.set_ticklabels([f"{b:.3g}" for b in bounds])
+            mappable = ScalarMappable(norm=Normalize(low, high), cmap=ListedColormap(colors))
+            bar = fig.colorbar(mappable, cax=cax)
             bar.ax.tick_params(labelsize=FONT_SIZE, colors=text_color)
             bar.outline.set_visible(False)
             bar.set_label(name, fontsize=FONT_SIZE, color=text_color)

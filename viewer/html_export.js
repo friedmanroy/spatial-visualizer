@@ -30,6 +30,7 @@
   const FIELDS = D.fields.map(f => ({
     ...f, codes: new Int16Array(bytes(f.codes).buffer),
     extra: f32(f.continuous ? f.means : f.share), active: new Set(f.categories.map((_, i) => i)),
+    custom: null, only: false,  // continuous fields: the color range typed, only values in it colored
   }));
 
   async function inflate(data) {
@@ -143,10 +144,34 @@
   const legend = el("div", {class: "sv-legend"});
   const fieldBox = el("div", {class: "sv-mode-box"},
     el("label", {class: "sv-label"}, "Field"), fieldSelect,
-    el("div", {class: "sv-buttons"},
+    el("div", {class: "sv-buttons", id: "sv-select-buttons"},
       el("button", {onclick: () => setAll(true)}, "Select all"),
       el("button", {onclick: () => setAll(false)}, "Select none")),
     legend);
+  // A continuous field's color range: the automatic one over the shown sample's cells
+  // (1st to 99th percentile, as in the viewer) unless one was typed.
+  const fieldRange = f => f.custom || (state.sample < 0 ? f.range : f.sample_ranges[state.sample]);
+  function continuousLegend(f) {
+    const [lo, hi] = fieldRange(f);
+    const low = el("input", {type: "number", step: "any", class: "sv-num", placeholder: fmt(lo), title: "Color range: low"});
+    const high = el("input", {type: "number", step: "any", class: "sv-num", placeholder: fmt(hi), title: "Color range: high"});
+    if (f.custom) { low.value = String(lo); high.value = String(hi); }
+    const apply = () => {
+      const [a0, b0] = fieldRange(f);
+      const a = low.value === "" ? a0 : parseFloat(low.value), b = high.value === "" ? b0 : parseFloat(high.value);
+      const ok = isFinite(a) && isFinite(b) && b > a;
+      low.classList.toggle("sv-bad", !ok); high.classList.toggle("sv-bad", !ok);
+      if (ok) { f.custom = [a, b]; recolor(); }
+    };
+    low.addEventListener("change", apply); high.addEventListener("change", apply);
+    const stops = f.palette.filter((_, k) => k % 16 === 0 || k === f.palette.length - 1);
+    legend.append(
+      el("div", {class: "sv-gradient", style: `background:linear-gradient(to right,${stops.join(",")})`}),
+      el("div", {class: "sv-range"}, low, el("span", {}, "to"), high,
+        el("button", {title: "Back to the automatic range", onclick: () => { f.custom = null; buildLegend(); recolor(); }}, "Auto")),
+      el("label", {class: "sv-check"}, el("input", {type: "checkbox", checked: f.only, onchange: e => { f.only = e.target.checked; recolor(); }}),
+        " Only color values in this range"));
+  }
   function setAll(on) {
     const f = FIELDS[state.field];
     f.active = new Set(on ? f.categories.map((_, i) => i) : []);
@@ -156,6 +181,9 @@
     legend.replaceChildren();
     const f = FIELDS[state.field];
     if (!f) return;
+    document.getElementById("sv-select-buttons").style.display = f.continuous ? "none" : "";
+    legend.classList.toggle("sv-legend-plain", Boolean(f.continuous));
+    if (f.continuous) { continuousLegend(f); return; }
     const n = new Array(f.categories.length).fill(0);
     for (let i = 0; i < N; i++) if (f.codes[i] >= 0 && inSample(i)) n[f.codes[i]]++;
     f.categories.forEach((c, i) => {
@@ -320,13 +348,26 @@
     }
     if (state.mode === "Field") {
       const f = FIELDS[state.field];
+      if (f.continuous) {
+        if (!f.lut) f.lut = f.palette.map(c => pack(...hexToRgb(c)));
+        const [lo, hi] = fieldRange(f), span = Math.max(hi - lo, 1e-12), top = f.lut.length - 1;
+        for (let i = 0; i < N; i++) {
+          const v = f.extra[i];
+          if (f.codes[i] < 0 || !isFinite(v)) { colors[i] = GRAY; continue; }
+          hv[i] += `<br>${esc(f.name)}: <b>${fmt(v)}</b> (mean of its cells)`;
+          colors[i] = f.only && (v < lo || v > hi) ? GRAY
+            : f.lut[Math.round(Math.min(Math.max((v - lo) / span, 0), 1) * top)];
+        }
+        fig.background_fill_color = m.bg_field;
+        status(""); setColumns(hexes, {fill_color: colors, hv: hv});
+        return;
+      }
       const lut = f.colors.map((c, k) => f.active.has(k) ? pack(...hexToRgb(c)) : GRAY);
       for (let i = 0; i < N; i++) {
         const c = f.codes[i];
         colors[i] = c >= 0 ? lut[c] : GRAY;
         if (c < 0) continue;
-        hv[i] += `<br>${esc(f.name)}: <b>${esc(f.categories[c])}</b>` + (f.continuous
-          ? ` (mean ${fmt(f.extra[i])})` : ` (${Math.round(f.extra[i] * 100)}% of the hexagon)`);
+        hv[i] += `<br>${esc(f.name)}: <b>${esc(f.categories[c])}</b> (${Math.round(f.extra[i] * 100)}% of the hexagon)`;
       }
       fig.background_fill_color = m.bg_field;
     } else {

@@ -21,6 +21,7 @@ from . import histogram as histogram_mod
 from . import hover
 from . import pathways as pathways_mod
 from .state import ALL_SAMPLES
+from .tooltips import with_tooltip
 
 GRAY = colors_mod.GRAY
 
@@ -142,6 +143,43 @@ class ColorControls:
         # Fields with more than fields.CHECKBOX_MAX categories get this searchable
         # multi-select instead (empty = every category shown).
         self._multi: pn.widgets.MultiChoice | None = None
+        # A continuous field's controls (one set, shown for whichever continuous field is chosen):
+        # its palette, histogram, color range and whether values outside it are grayed out.
+        self.palette_select = pn.widgets.Select(
+            name="Palette", options=list(colors_mod.PALETTES), value=colors_mod.DEFAULT_PALETTE,
+            sizing_mode="stretch_width", margin=(5, 5, 0, _INSET),
+            description="The colors the field's values run through, low to high. Diverging palettes "
+                        "are centered on 0 while the range is automatic. Remembered per field.",
+        )
+        self.palette_reverse = pn.widgets.Checkbox(name="Reverse", value=False, width=80, margin=(28, 5, 0, 8))
+        self.palette_bar = pn.pane.HTML("", sizing_mode="stretch_width", height=12,
+                                        margin=(6, _RIGHT_EDGE_MARGIN["Gene"], 2, _INSET))
+        self.field_hist = pn.pane.HTML("", sizing_mode="stretch_width",
+                                       margin=(0, _RIGHT_EDGE_MARGIN["Gene"], 0, _INSET))
+        self.field_range = pn.widgets.RangeSlider(
+            name="", show_value=False, start=0.0, end=1.0, value=(0.0, 1.0), step=0.01,
+            format=PrintfTickFormatter(format="%.3g"), bar_color="#666666", sizing_mode="stretch_width",
+            margin=(0, _RIGHT_EDGE_MARGIN["Gene"] + _SLIDER_INSET, 4, _SLIDER_LEFT),
+        )
+        self.field_range_labels = pn.pane.HTML("", sizing_mode="stretch_width", height=16,
+                                               margin=(0, _RIGHT_EDGE_MARGIN["Gene"] + _SLIDER_INSET, 0, _SLIDER_LEFT))
+        self.field_range_reset = pn.widgets.Button(
+            name="Automatic range", button_type="light", width=130, height=28, margin=(2, 5, 2, _INSET),
+            description="Back to the automatic color range: the shown cells' 1st to 99th percentile",
+        )
+        self.only_in_range = pn.widgets.Checkbox(name="Only color values in this range", value=False,
+                                                 margin=(8, 0, 0, _INSET + 3))
+        only_row, _ = with_tooltip(self.only_in_range,
+                                   "Cells outside the range are gray, and Gene & Pathway coloring is "
+                                   "narrowed to the cells inside it too.")
+        self.continuous_box = pn.Column(
+            pn.Row(self.palette_select, self.palette_reverse, margin=0, sizing_mode="stretch_width"),
+            self.palette_bar, self.field_hist, self.field_range_labels, self.field_range,
+            self.field_range_reset, only_row, sizing_mode="stretch_width", margin=0,
+        )
+        # field -> {"range": (low, high) the user set or None (automatic)}
+        self._continuous_state: dict[str, dict] = {}
+        self._syncing_palette = False  # set while the palette widgets are filled in for a field
         # Other samples' hexagon values for the histograms: key -> (cell values used, bin values).
         self._bin_values_cache: dict = {}
         # bumped on every histogram update, so a background overlay for an older one is dropped
@@ -231,6 +269,12 @@ class ColorControls:
         self.field_select.param.watch(self._on_field_change, "value")
         self.mode.param.watch(self._on_mode_change, "value")
         self.expr_mode.param.watch(self._on_expr_mode_change, "value")
+        self.palette_select.param.watch(self._on_palette_change, "value")
+        self.palette_reverse.param.watch(self._on_palette_change, "value")
+        self.field_range.param.watch(self._on_field_range_pick, "value_throttled")
+        self.field_range.param.watch(lambda *e: self._update_field_range_labels(), ["value", "start", "end"])
+        self.field_range_reset.on_click(self._on_field_range_reset)
+        self.only_in_range.param.watch(self._fire, "value")
         self.select_all_btn.on_click(lambda e: self._set_all(True))
         self.deselect_all_btn.on_click(lambda e: self._set_all(False))
         for w in self.channel_widgets.values():
@@ -301,7 +345,7 @@ class ColorControls:
     def _field_channels(dataset) -> dict[str, str]:
         """{"<name> (field)": obs column} for the continuous fields offered for coloring."""
         return {f"{c}{_FIELD_SUFFIX}": c for c in dataset.field_options()
-                if dataset.classify(c).kind == "binned_continuous"}
+                if dataset.classify(c).kind == "continuous"}
 
     @staticmethod
     def _field_column(dataset, name: str) -> str | None:
@@ -309,7 +353,7 @@ class ColorControls:
         if not name.endswith(_FIELD_SUFFIX):
             return None
         col = name[:-len(_FIELD_SUFFIX)]
-        if col in dataset.adata.obs.columns and dataset.classify(col).kind == "binned_continuous":
+        if col in dataset.adata.obs.columns and dataset.classify(col).kind == "continuous":
             return col
         return None
 
@@ -328,18 +372,6 @@ class ColorControls:
             return dataset.bin_gene_values(name, idx, binning, mask)
         has_value = np.isfinite(values[idx])
         return binning.mean(values[idx], has_value if mask is None else mask & has_value)
-
-    @staticmethod
-    def _bin_field_means(dataset, spec, idx, binning, active) -> tuple[np.ndarray, np.ndarray]:
-        """(each bin's value-range code, its mean) for a continuous field: the mean over the
-        bin's cells (of the sample's cells `idx`) with a value in one of the `active` ranges,
-        placed in the field's ranges. Code -1 and NaN for bins without any."""
-        values = pd.to_numeric(dataset.adata.obs[spec.name], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-        active_codes = np.array([c in active for c in spec.categories] + [False])
-        selected = active_codes[spec.codes[idx]] & np.isfinite(values[idx])
-        means = binning.mean(values[idx], selected)
-        codes = np.minimum(np.searchsorted(spec.bin_edges, means), len(spec.categories) - 1)
-        return np.where(np.isfinite(means), codes, -1).astype(np.int32), means
 
     @staticmethod
     def _pathway_values(dataset, name: str, pathways, binning):
@@ -405,7 +437,7 @@ class ColorControls:
         with pn.io.hold():
             field_mode = event.new == "Field"
             self.field_select.visible = field_mode
-            self.field_header.visible = field_mode
+            self.field_header.visible = field_mode and not self._is_continuous()
             self.value_picker_box.visible = field_mode
             self.gene_pathway_section.visible = not field_mode
             self._fire()
@@ -523,7 +555,7 @@ class ColorControls:
             return
 
         cached = self._value_picker_cache.get(field)
-        if cached is not None:
+        if cached is not None and dataset.classify(field).kind != "continuous":
             widget, checkboxes, rows, multi = cached
             self._value_checkboxes = checkboxes
             self._value_rows = rows
@@ -536,6 +568,11 @@ class ColorControls:
         spec = dataset.classify(field)
         self._value_checkboxes = {}
         rows = {}
+        if spec.kind == "continuous":
+            self._multi = None
+            self._value_rows = {}
+            self._show_continuous(dataset, field)
+            return
         if len(spec.categories) > fields_mod.CHECKBOX_MAX:
             # A checkbox + color swatch each would be thousands of widgets: a searchable
             # multi-select of the categories to show instead (their colors stay the defaults).
@@ -579,6 +616,123 @@ class ColorControls:
     def _show_select_buttons(self):
         """Select all / none only apply to the checkbox list (empty already means all)."""
         self.select_all_btn.visible = self.deselect_all_btn.visible = self._multi is None
+        self.field_header.visible = self.mode.value == "Field"
+
+    # -- continuous fields ---------------------------------------------------------------
+    def _is_continuous(self, dataset=None) -> bool:
+        dataset = dataset or self.get_dataset()
+        field = self.field_select.value
+        return bool(dataset is not None and field and dataset.classify(field).kind == "continuous")
+
+    def _show_continuous(self, dataset, field: str):
+        """Shows the continuous field controls, filled in for `field`."""
+        saved = dataset.color_cache.get_palette(field) if dataset.color_cache is not None else None
+        name, reverse = saved or (colors_mod.DEFAULT_PALETTE, False)
+        self._syncing_palette = True
+        try:
+            self.palette_select.value = name if name in colors_mod.PALETTES else colors_mod.DEFAULT_PALETTE
+            self.palette_reverse.value = reverse
+        finally:
+            self._syncing_palette = False
+        self._continuous_state.setdefault(field, {"range": None})
+        self._update_palette_bar()
+        self.select_all_btn.visible = self.deselect_all_btn.visible = False
+        self.field_header.visible = False
+        self.value_picker_box[:] = [self.continuous_box]
+
+    def _palette(self) -> tuple[str, bool]:
+        return self.palette_select.value, self.palette_reverse.value
+
+    def _update_palette_bar(self):
+        stops = colors_mod.palette_hex(*self._palette())[::16]
+        self.palette_bar.object = (f'<div style="height:10px;border-radius:2px;'
+                                   f'background:linear-gradient(to right,{",".join(stops)})"></div>')
+
+    def _on_palette_change(self, event):
+        if self._syncing_palette:
+            return
+        dataset, field = self.get_dataset(), self.field_select.value
+        if dataset is not None and field and dataset.color_cache is not None:
+            dataset.color_cache.set_palette(field, *self._palette())
+        self._update_palette_bar()
+        self._fire()
+
+    def _on_field_range_pick(self, event):
+        state = self._continuous_state.get(self.field_select.value)
+        if state is not None:
+            state["range"] = tuple(float(v) for v in event.new)
+            self._fire()
+
+    def _on_field_range_reset(self, event):
+        state = self._continuous_state.get(self.field_select.value)
+        if state is not None and state["range"] is not None:
+            state["range"] = None
+            self._fire()
+
+    def _update_field_range_labels(self):
+        self._update_range_labels({"range": self.field_range, "range_labels": self.field_range_labels})
+
+    def continuous_range(self, dataset, spec) -> tuple[float, float]:
+        """The current continuous field's color range: the one set, else the automatic one
+        over the cells shown (colors.continuous_range)."""
+        chosen = self._continuous_state.get(spec.name, {}).get("range")
+        if chosen is not None:
+            return chosen
+        idx = self.get_active_indices()
+        values = spec.values if idx is None else spec.values[idx]
+        return colors_mod.continuous_range(values, self.palette_select.value in colors_mod.DIVERGING)
+
+    def _continuous_filter(self) -> tuple[str, float, float] | None:
+        """(field, low, high) when only a continuous field's values in its range are colored."""
+        dataset = self.get_dataset()
+        if not self.only_in_range.value or not self._is_continuous(dataset):
+            return None
+        spec = dataset.classify(self.field_select.value)
+        return (spec.name, *self.continuous_range(dataset, spec))
+
+    def _continuous_values(self, dataset, spec, idx, binning) -> np.ndarray:
+        """What's colored for a continuous field: each drawn cell's value, or each bin's mean
+        over its cells with a value (only those in the range, if just those are colored)."""
+        values = spec.values if idx is None else spec.values[idx]
+        if binning is None:
+            return values
+        use = np.isfinite(values)
+        f = self._continuous_filter()
+        if f is not None:
+            use &= (values >= f[1]) & (values <= f[2])
+        return binning.mean(values, use)
+
+    def _continuous_colors(self, dataset, spec, idx, binning, histograms: bool = True) -> np.ndarray:
+        drawn = self._continuous_values(dataset, spec, idx, binning)
+        low, high = self.continuous_range(dataset, spec)
+        shown = None
+        if self.only_in_range.value:
+            shown = (drawn >= low) & (drawn <= high)
+        if binning is not None:
+            shown = dataset.kept_bins(idx, binning) if shown is None else shown & dataset.kept_bins(idx, binning)
+        if histograms:  # (the main drawing, not the zoomed-in layer)
+            self._show_field_histogram(dataset, spec, drawn, binning is not None, (low, high))
+        return colors_mod.continuous_colors(drawn, low, high, colors_mod.palette_lut(*self._palette()), shown)
+
+    def _show_field_histogram(self, dataset, spec, drawn, binned: bool, used: tuple[float, float]):
+        """The continuous field's histogram (the drawn cells or bins, over all cells when one
+        sample's cells are drawn) and its range slider's handles at `used`."""
+        local = drawn[np.isfinite(drawn)]
+        active = self.get_active_indices()
+        overall = None
+        if not binned and active is not None:
+            overall = spec.values[np.isfinite(spec.values)]
+        if not local.size:
+            self.field_hist.object = ""
+            return
+        start, end = histogram_mod.value_bounds(local, overall)
+        chosen = self._continuous_state.get(spec.name, {}).get("range") is not None
+        self._set_slider(self.field_range, start, end, used, chosen)
+        what = "hexagons (mean of their cells)" if binned else ("this sample" if active is not None else "all cells")
+        caption = (f'<span style="color:#555">■</span> {what} &nbsp; <span style="color:#9e9e9e">■</span> all cells'
+                   if overall is not None else f"distribution across {what}")
+        self.field_hist.object = (histogram_mod.render_histogram(local, overall, "#555555")
+                                  + f'<div style="font-size:11px;color:#555;margin:-2px 0 2px 0">{caption}</div>')
 
     def update_category_counts(self):
         """Puts each category's cell count - among the cells currently shown (e.g. the
@@ -659,7 +813,7 @@ class ColorControls:
         if dataset is None:
             return np.array([], dtype=np.uint32)
         if self.mode.value == "Field":
-            return self._field_colors(dataset, idx, binning)
+            return self._field_colors(dataset, idx, binning, histograms)
         return self._expression_colors(dataset, idx, binning, self._expression(dataset, idx, binning), histograms)
 
     def render(self, idx: np.ndarray | None = None, binning=None, with_counts: bool = False,
@@ -670,7 +824,7 @@ class ColorControls:
         if dataset is None:
             return self.compute_colors(idx, binning), *self.hover_data(idx, binning), None
         if self.mode.value == "Field":
-            return (self.compute_colors(idx, binning), *self.hover_data(idx, binning),
+            return (self.compute_colors(idx, binning, histograms), *self.hover_data(idx, binning),
                     self.has_counts(idx, binning) if with_counts else None)
         ex = self._expression(dataset, idx, binning)
         return (self._expression_colors(dataset, idx, binning, ex, histograms),
@@ -706,17 +860,15 @@ class ColorControls:
             return binning.n_bins
         return dataset.adata.n_obs if idx is None else len(idx)
 
-    def _field_colors(self, dataset, idx, binning) -> np.ndarray:
+    def _field_colors(self, dataset, idx, binning, histograms: bool = True) -> np.ndarray:
         if not self.field_select.value:
             return np.full(self._n_drawn(dataset, idx, binning), colors_mod.GRAY_RGBA, dtype=np.uint32)
         spec = dataset.classify(self.field_select.value)
+        if spec.kind == "continuous":
+            return self._continuous_colors(dataset, spec, idx, binning, histograms)
         active = self._active_labels()
         if binning is None:
             return colors_mod.field_fill_colors(spec, active, None if idx is None else spec.codes[idx])
-        if spec.kind == "binned_continuous":
-            codes, _ = self._bin_field_means(dataset, spec, idx, binning, active)
-            # The mean can fall in a range that isn't selected: its cells were.
-            return colors_mod.field_fill_colors(spec, set(spec.categories), codes)
         active_codes = np.array([c in active for c in spec.categories] + [False])
         codes = spec.codes[idx]
         codes = np.where(active_codes[codes], codes, -1)  # code -1 hits the trailing False
@@ -812,15 +964,17 @@ class ColorControls:
         if not field:
             return cols, {"kind": "none"}
         spec = dataset.classify(field)
+        if spec.kind == "continuous":
+            values = self._continuous_values(dataset, spec, idx, binning)
+            cols["hv_mean"] = np.asarray(values, dtype=np.float32)
+            cols["hv_code"] = np.where(np.isfinite(values), 0, -1).astype(np.int32)
+            return cols, {"kind": "field", "field": field, "labels": [], "has_conf": False,
+                          "binned": binned, "continuous": True}
         codes = take(spec.codes)
         conf_col = f"{field}_confidence"
         has_conf = conf_col in dataset.adata.obs.columns
         conf = take(dataset.adata.obs[conf_col].to_numpy(dtype=np.float32)) if has_conf else None
-        continuous = binned and spec.kind == "binned_continuous"
-        if continuous:  # as drawn: the mean over each bin's cells in the selected ranges
-            codes, means = self._bin_field_means(dataset, spec, idx, binning, self._active_labels())
-            cols["hv_mean"] = means.astype(np.float32)
-        elif binned:  # as drawn: the most common *selected* category of each bin
+        if binned:  # as drawn: the most common *selected* category of each bin
             active = self._active_labels()
             active_codes = np.array([c in active for c in spec.categories] + [False])
             codes = np.where(active_codes[codes], codes, -1)
@@ -837,7 +991,7 @@ class ColorControls:
         if has_conf:
             cols["hv_conf"] = np.asarray(conf, dtype=np.float32)
         meta = {"kind": "field", "field": field, "labels": list(spec.categories),
-                "has_conf": has_conf, "binned": binned, "continuous": continuous}
+                "has_conf": has_conf, "binned": binned, "continuous": False}
         return cols, meta
 
     def _expression_hover(self, binning, ex: dict) -> tuple[dict, dict]:
@@ -860,13 +1014,19 @@ class ColorControls:
         categories of the current field are deselected, else None (nothing filtered)."""
         field = self.field_select.value
         n_selected = len(self._active_labels())
-        if not field or n_selected == self._n_categories():
+        if not field or self._is_continuous() or n_selected == self._n_categories():
             return None
         return field, n_selected, self._n_categories()
 
     def category_filter_mask(self) -> np.ndarray | None:
-        """Per-cell: is it in a selected category of the current field? None if no
-        category is deselected."""
+        """Per-cell: is it in a selected category of the current field (for a continuous
+        field: its value in the range, when only those are colored)? None if nothing is
+        filtered out."""
+        f = self._continuous_filter()
+        if f is not None:
+            values = self.get_dataset().classify(f[0]).values
+            with np.errstate(invalid="ignore"):
+                return (values >= f[1]) & (values <= f[2])
         if self.category_filter() is None:
             return None
         spec = self.get_dataset().classify(self.field_select.value)
@@ -874,7 +1034,20 @@ class ColorControls:
         active_codes = np.array([c in active for c in spec.categories] + [False])
         return active_codes[spec.codes]  # code -1 (missing) hits the trailing False
 
+    def _filter_key(self):
+        """What the current filter keeps (for caches of values made with it)."""
+        f = self._continuous_filter()
+        return f if f is not None else (self.field_select.value, frozenset(self._active_labels()))
+
     def _update_filter_note(self):
+        cf = self._continuous_filter()
+        if cf is not None:
+            field, low, high = cf
+            self.filter_note.object = (
+                f"Only cells with <b>{html.escape(field)}</b> between <b>{low:.3g}</b> and <b>{high:.3g}</b> "
+                "are colored; the rest are gray. Change it under <b>Field</b>.")
+            self.filter_note.visible = True
+            return
         f = self.category_filter()
         if f is None:
             self.filter_note.visible = False
@@ -921,7 +1094,7 @@ class ColorControls:
             dataset.has_hex_binning(sid, width) and dataset.hex_binning(sid, width) is binning)]
         # Other samples' bins only change with the gene / pathway, width and selected
         # categories, so they're cached rather than rebuilt on every recolor.
-        mask_key = None if mask is None else (self.field_select.value, frozenset(self._active_labels()))
+        mask_key = None if mask is None else self._filter_key()
         pathways = self.get_pathways()
         missing = {}  # cache key -> (label's raw values, sample, name) still to compute
         pending = {}  # label -> (local values, cache keys of the other samples' parts)

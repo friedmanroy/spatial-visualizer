@@ -89,7 +89,8 @@ in the `cache/` folder next to the app. To keep them when updating to a newer zi
 ## Features
 
 **Viewing**
-- Color by any metadata field (each category toggleable, with its own color) or by up to three
+- Color by any metadata field (each category toggleable, with its own color; numeric fields on a
+  smooth color scale with a choice of palette and range) or by up to three
   genes / pathway scores at once as red, green and blue.
 - Cells drawn as hexagons, squares or circles, detected from the layout (Visium, Visium HD,
   Stereo-seq, segmented cells...), and sized to tile the tissue.

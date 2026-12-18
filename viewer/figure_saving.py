@@ -9,10 +9,10 @@ import html
 import re
 
 import numpy as np
-import pandas as pd
 import panel as pn
 
 from . import cache, figure_export
+from . import colors as colors_mod
 from .colors import GRAY
 from .color_controls import HINT_STYLE
 from .file_picker import ask_save_path
@@ -77,9 +77,6 @@ def add_coloring(spec: figure_export.FigureSpec, controls, dataset, codes: list[
             active = controls.active_labels()
             spec.legend = [(fs.categories[c], fs.colors.get(fs.categories[c], GRAY))
                            for c in shown if c >= 0 and fs.categories[c] in active]
-        else:
-            values = pd.to_numeric(dataset.adata.obs[field], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-            bounds = [float(np.nanmin(values))] + [float(b) for b in fs.bin_edges]
-            if bounds[0] >= bounds[1]:
-                bounds[0] = bounds[1] - abs(bounds[1]) * 1e-6 - 1e-12
-            spec.colorbar = (field, [fs.colors.get(c, GRAY) for c in fs.categories], bounds)
+        else:  # continuous: its palette over the color range
+            low, high = controls.continuous_range(dataset, fs)
+            spec.colorbar = (field, colors_mod.palette_hex(*controls._palette()), (low, high))

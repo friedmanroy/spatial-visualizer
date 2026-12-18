@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 from bokeh.colors import named
-from bokeh.palettes import Category20_20, Category20b_20, Turbo256, viridis
+from bokeh.palettes import Category20_20, Category20b_20, Turbo256
 
 GRAY = "#BEBEBE"
 
@@ -58,10 +58,6 @@ def default_categorical_palette(n: int) -> list[str]:
     return [Turbo256[i] for i in idxs]
 
 
-def default_sequential_palette(n: int) -> list[str]:
-    return list(viridis(max(n, 2)))[:n]
-
-
 def existing_uns_scheme(adata, colname: str) -> dict[str, str] | None:
     """Look up a pre-existing scanpy-convention color scheme for a categorical column.
 
@@ -93,9 +89,65 @@ def assign_categorical_colors(adata, colname: str, categories: list[str]) -> dic
     return colors
 
 
-def assign_sequential_colors(labels: list[str]) -> dict[str, str]:
-    palette = default_sequential_palette(len(labels))
-    return dict(zip(labels, palette))
+# ---- continuous fields: values along a palette -----------------------------------------
+
+#: palettes offered for continuous fields: name shown -> matplotlib colormap. Diverging ones
+#: are centered on 0 when their range is automatic.
+PALETTES = {
+    "Viridis": "viridis", "Magma": "magma", "Plasma": "plasma", "Inferno": "inferno",
+    "Cividis": "cividis", "Turbo": "turbo", "Greys": "Greys", "Blues": "Blues", "Reds": "Reds",
+    "Red-blue (diverging)": "RdBu_r", "Cool-warm (diverging)": "coolwarm",
+}
+DEFAULT_PALETTE = "Viridis"
+DIVERGING = {"Red-blue (diverging)", "Cool-warm (diverging)"}
+#: colors per palette
+LUT_SIZE = 256
+_luts: dict[tuple[str, bool], np.ndarray] = {}
+
+
+def palette_lut(name: str, reverse: bool = False) -> np.ndarray:
+    """(LUT_SIZE, 3) uint8 colors of palette `name` (PALETTES), low to high."""
+    key = (name if name in PALETTES else DEFAULT_PALETTE, reverse)
+    if key not in _luts:
+        from matplotlib import colormaps
+        rgb = colormaps[PALETTES[key[0]]](np.linspace(0, 1, LUT_SIZE))[:, :3]
+        _luts[key] = np.round((rgb[::-1] if reverse else rgb) * 255).astype(np.uint8)
+    return _luts[key]
+
+
+def palette_hex(name: str, reverse: bool = False) -> list[str]:
+    """palette_lut as "#rrggbb" strings (figures, the HTML export, the sidebar's color bar)."""
+    return ["#%02x%02x%02x" % tuple(int(c) for c in rgb) for rgb in palette_lut(name, reverse)]
+
+
+def continuous_range(values: np.ndarray, diverging: bool = False) -> tuple[float, float]:
+    """The automatic color range of a continuous field: its finite values' 1st to 99th
+    percentile (so a few extreme values don't wash the rest out) - symmetric around 0 for a
+    diverging palette whose values have both signs."""
+    finite = np.asarray(values, dtype=float)
+    finite = finite[np.isfinite(finite)]
+    if not finite.size:
+        return 0.0, 1.0
+    lo, hi = (float(v) for v in np.percentile(finite, [1, 99]))
+    if hi <= lo:
+        lo, hi = float(finite.min()), float(finite.max())
+    if diverging and lo < 0 < hi:
+        lo, hi = -max(-lo, hi), max(-lo, hi)
+    return (lo, hi) if hi > lo else (lo, lo + 1.0)
+
+
+def continuous_colors(values: np.ndarray, low: float, high: float, lut: np.ndarray,
+                      shown: np.ndarray | None = None) -> np.ndarray:
+    """Packed colors of `values` along `lut` (palette_lut) from `low` to `high` (clipped);
+    missing values - and, given a boolean `shown`, those not shown - are gray."""
+    values = np.asarray(values, dtype=float)
+    out = np.full(len(values), GRAY_RGBA, dtype=np.uint32)
+    ok = np.isfinite(values) if shown is None else np.isfinite(values) & shown
+    if ok.any():
+        t = np.clip((values[ok] - low) / max(high - low, 1e-12), 0, 1)
+        rgb = lut[np.rint(t * (len(lut) - 1)).astype(int)]
+        out[ok] = pack_rgb(rgb[:, 0], rgb[:, 1], rgb[:, 2])
+    return out
 
 
 def field_fill_colors(field_spec, active_labels: set[str], codes: np.ndarray | None = None) -> np.ndarray:

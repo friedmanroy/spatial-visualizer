@@ -27,3 +27,5 @@ html, body { margin: 0; height: 100%; font-family: -apple-system, BlinkMacSystem
 .sv-suggest { position: absolute; top: 100%; left: 0; right: 0; z-index: 10; max-height: 220px; overflow-y: auto; background: white; border: 1px solid #ccc; border-top: none; box-shadow: 0 4px 10px rgba(0, 0, 0, 0.15); }
 .sv-option { padding: 3px 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sv-option:hover, .sv-option.sv-active { background: #e8f0fe; }
+.sv-legend-plain { border: none; background: none; padding: 0; max-height: none; }
+.sv-gradient { height: 12px; border-radius: 2px; margin: 4px 0 6px; }

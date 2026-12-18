@@ -31,7 +31,8 @@ if (m.binned) lines.push(d.hv_n[i] + ' cells in this bin');
 if (m.kind === 'field') {
     const c = d.hv_code[i];
     let text = m.field + ': ' + (c >= 0 ? m.labels[c] : (m.binned ? 'none selected' : 'missing'));
-    if (m.continuous && c >= 0) text = m.field + ': ' + Number(d.hv_mean[i].toPrecision(4)) + ' (mean of its cells)';
+    if (m.continuous) text = m.field + ': ' + (c >= 0 ? Number(d.hv_mean[i].toPrecision(4)) + (m.binned ? ' (mean of its cells)' : '')
+                                                    : (m.binned ? 'none in range' : 'missing'));
     else if (m.binned && c >= 0) text += '  (' + pct(d.hv_share[i]) + ' of its cells)';
     lines.push(text);
     const conf = d.hv_conf[i];
