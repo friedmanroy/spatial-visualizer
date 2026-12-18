@@ -89,7 +89,8 @@ in the `cache/` folder next to the app. To keep them when updating to a newer zi
 ## Features
 
 **Viewing**
-- Color by any metadata field (each category toggleable, with its own color) or by up to three
+- Color by any metadata field (each category toggleable, with its own color; numeric fields on a
+  smooth color scale with a choice of palette and range) or by up to three
   genes / pathway scores at once as red, green and blue.
 - Cells drawn as hexagons, squares or circles, detected from the layout (Visium, Visium HD,
   Stereo-seq, segmented cells...), and sized to tile the tissue.
@@ -122,6 +123,26 @@ in the `cache/` folder next to the app. To keep them when updating to a newer zi
 **Saving**
 - **Save figure...** (PNG, PDF or JPEG) and **Save .h5ad**, which writes the data with everything the
   viewer added: clusters, cell types, pathway scores, regions, embeddings and colors.
+- **Export HTML...** saves the samples as one standalone `.html` file to share: coarse hexagons,
+  colored by any gene and by the fields and pathways you choose, with pan, zoom and hover. It opens
+  in any browser without the app or an internet connection. Choose the hexagons per sample
+  (25,000 by default) or a file size limit. Clustering, cell typing, differential expression and
+  changing the hexagons need the app and aren't in the file.
+
+### Exporting HTML from the command line
+
+The same file can be made without opening the viewer. It includes every field in the file and
+every pathway:
+
+```bash
+uv run --frozen spatial-visualizer export-html data.h5ad -o data.html --hexagons 25000
+```
+
+Use `--max-size 50` instead of `--hexagons` to keep the file under 50 MB. Run with `--help` for the
+other options: the sample column, coordinates, layer, normalization, a pathways file, and only some
+fields, pathways or samples. From the downloaded zips, run it in a terminal inside the unzipped
+folder, after starting the app once with the launcher, with `uv/mac-arm64/uv` (macOS) or
+`uv\windows\uv.exe` (Windows) in place of `uv`.
 
 <details>
 <summary>More detail on hexagons, normalization and cell typing</summary>

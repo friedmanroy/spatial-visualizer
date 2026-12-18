@@ -745,6 +745,8 @@ class AppState:
         self.busy = None
         # Pop-up with differential-expression results between regions (de_dialog.DEDialog).
         self.de_dialog = None
+        # Pop-up choosing what goes into a standalone HTML page (html_export_dialog.HtmlExportDialog).
+        self.html_export = None
         # Cell-typing settings (celltype_controls.CellTypingControls), shared by the
         # landing page and the Spatial tab so choices carry over.
         self.celltyping = None

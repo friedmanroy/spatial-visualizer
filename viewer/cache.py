@@ -61,6 +61,15 @@ class ColorCache:
         self.data.setdefault("fields", {}).setdefault(field, {})[category] = color
         self._save()
 
+    def get_palette(self, field: str) -> tuple[str, bool] | None:
+        """(palette name, reversed) chosen for a continuous field, or None (the default)."""
+        saved = self.data.get("palettes", {}).get(field)
+        return (saved[0], bool(saved[1])) if isinstance(saved, list) and len(saved) == 2 else None
+
+    def set_palette(self, field: str, name: str, reverse: bool):
+        self.data.setdefault("palettes", {})[field] = [name, reverse]
+        self._save()
+
     def get_sample_column(self) -> str | None:
         """The obs column last used to split samples/FOVs, or None (no split / never set)."""
         return self.data.get("sample_column")

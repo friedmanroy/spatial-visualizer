@@ -8,7 +8,6 @@ import threading
 
 import panel as pn
 
-from .app import build
 from .version import APP_NAME_AND_VERSION
 
 #: the port the app is served on, unless it's taken (e.g. by an app already running)
@@ -51,6 +50,7 @@ def _session_destroyed(session_context):
 
 
 def _build_session():
+    from .app import build
     _session_started()
     return build()
 
@@ -74,7 +74,83 @@ def _random_port() -> int:
         return s.getsockname()[1]
 
 
+def export_html_main(argv: list[str]) -> int:
+    """`spatial-visualizer export-html ...`: writes the standalone HTML without opening the viewer."""
+    import argparse
+
+    from . import html_export, loading
+    from . import pathways as pathways_mod
+    from .landing import DEFAULT_PATHWAYS_PATH
+
+    parser = argparse.ArgumentParser(
+        prog="spatial-visualizer export-html",
+        description="Save data as one standalone .html file: coarse hexagons colored by any gene, "
+                    "every field and every pathway, viewable in a browser with no server.")
+    parser.add_argument("inputs", nargs="+", metavar="INPUT",
+                        help=".h5ad / .rds files or Xenium output folders; several are each one sample")
+    parser.add_argument("-o", "--output", help="the .html file to write (default: next to the first input)")
+    limit = parser.add_mutually_exclusive_group()
+    limit.add_argument("--hexagons", type=int, default=None, metavar="N",
+                       help=f"hexagons per sample at most (default {html_export.DEFAULT_MAX_HEXAGONS:,})")
+    limit.add_argument("--max-size", type=float, default=None, metavar="MB",
+                       help="instead of --hexagons: the finest hexagons that keep the file under this many MB")
+    parser.add_argument("--names", help="comma-separated sample names, one per input (several inputs)")
+    parser.add_argument("--sample-column", help="obs column separating samples (default: the one remembered "
+                                                "for the file, else none)")
+    parser.add_argument("--coords", help="obsm key with the coordinates (default: guessed, as the start page does)")
+    parser.add_argument("--layer", help="layer to read genes from instead of .X")
+    parser.add_argument("--hex-edge", type=float,
+                        help="edge length of the analysis hexagons, in coordinate units, for samples of more "
+                             "than 1,000,000 spots (default: the start page's suggestion)")
+    parser.add_argument("--normalize", action="store_true",
+                        help="normalize each hexagon's total counts (normalize_total), as the start page's checkbox")
+    parser.add_argument("--no-pool", action="store_true",
+                        help="don't pool huge files into hexagons while reading them")
+    parser.add_argument("--pathways", metavar="FILE",
+                        help="pathways .json to use (default: the built-in one plus your custom pathways)")
+    parser.add_argument("--pathway-names", help="comma-separated: only these pathways (default: all)")
+    parser.add_argument("--fields", help="comma-separated: only these obs columns (default: all)")
+    parser.add_argument("--samples", help="comma-separated: only these samples (default: all)")
+    parser.add_argument("--drop-background-genes", action="store_true",
+                        help="leave out mitochondrial genes, as the default gene filter does")
+    args = parser.parse_args(argv)
+    split = lambda s: None if s is None else [x.strip() for x in s.split(",") if x.strip()]
+
+    print(f"{APP_NAME_AND_VERSION}: exporting HTML", flush=True)
+    try:
+        ds = loading.load_dataset(args.inputs, names=split(args.names), coords=args.coords, layer=args.layer,
+                                  sample_col=args.sample_column, hex_edge=args.hex_edge,
+                                  normalize=args.normalize, pool=not args.no_pool)
+        pathways = (pathways_mod.load_pathways(args.pathways, include_custom=False) if args.pathways
+                    else pathways_mod.load_pathways(DEFAULT_PATHWAYS_PATH))
+        if args.pathways and not pathways:
+            raise ValueError(f"No pathways found in {args.pathways}.")
+        from .regions import Regions
+        regions = Regions(ds)  # regions drawn on this file in the viewer, if any
+        options = html_export.ExportOptions(
+            samples=split(args.samples),
+            max_hexagons=args.hexagons or html_export.DEFAULT_MAX_HEXAGONS,
+            max_megabytes=args.max_size,
+            fields=split(args.fields), pathways=split(args.pathway_names),
+            drop_background_genes=args.drop_background_genes,
+            regions=[(r.name, r.color, r.sample, r.polygons) for r in regions.items],
+        )
+        output = args.output or os.path.splitext(args.inputs[0].rstrip(os.sep))[0] + ".html"
+        meta = html_export.export(ds, pathways, options, output, report=loading._print)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(f"\nSaved {output} ({meta['size'] / 1e6:.1f} MB): {meta['samples']} sample(s), "
+          f"{meta['n_hexagons']:,} hexagons, {meta['n_genes']:,} genes, {meta['n_fields']} fields, "
+          f"{meta['n_pathways']} pathways.")
+    if meta["skipped_pathways"]:
+        print(f"Skipped (fewer than 2 of their genes measured): {', '.join(meta['skipped_pathways'])}")
+    return 0
+
+
 def main():
+    if sys.argv[1:2] == ["export-html"]:
+        sys.exit(export_html_main(sys.argv[2:]))
     print(f"{APP_NAME_AND_VERSION}\n", flush=True)
     pn.state.on_session_destroyed(_session_destroyed)
     # Serve a function (not an already-built app) so each connection gets its own
