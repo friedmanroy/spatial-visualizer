@@ -10,6 +10,7 @@ from . import alignment, windows
 from .alignment_page import build_alignment_page
 from .busy_overlay import BusyOverlay
 from .de_dialog import DEDialog
+from .html_export_dialog import HtmlExportDialog
 from .embedding_page import build_embedding_page
 from .celltype_controls import CellTypingControls
 from .error_dialog import build_error_dialog
@@ -47,6 +48,7 @@ def build() -> pn.viewable.Viewable:
     state = AppState()
     state.busy = BusyOverlay()
     state.de_dialog = DEDialog(state.busy)
+    state.html_export = HtmlExportDialog(state.busy)
     state.celltyping = CellTypingControls(state.busy)
     state.gene_filter = GeneFilterControls()
     state.hex_filter = HexFilterControls()
@@ -115,4 +117,4 @@ def build() -> pn.viewable.Viewable:
         _error_handlers[pn.state.curdoc] = show_error
     pn.config.exception_handler = _dispatch_error
 
-    return pn.Column(root, state.de_dialog.layout, state.busy.layout, error_overlay, sizing_mode="stretch_both")
+    return pn.Column(root, state.de_dialog.layout, state.html_export.layout, state.busy.layout, error_overlay, sizing_mode="stretch_both")

@@ -1289,7 +1289,20 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         lambda: dataset, lambda: state.pathways,
         lambda: (regions_panel.regions, regions_panel.field_name), state.busy,
     )
-    header_row = pn.Row(plot_header, save_controls, save_h5ad_button, sizing_mode="stretch_width", margin=0)
+    export_html_button = pn.widgets.Button(
+        name="Export HTML…", width=120, margin=(8, 10, 0, 0),
+        description="Saves the samples as one standalone .html file to share: coarse hexagons colored by any "
+                    "gene and by the fields and pathways you choose, viewable in a browser without the app",
+    )
+
+    def on_export_html(event):
+        current = [w["pathway"].value for w in controls.channel_widgets.values() if w["pathway"].value]
+        state.html_export.open(dataset, state.pathways, list(regions_panel.regions.items),
+                               controls.field_select.value, current)
+
+    export_html_button.on_click(on_export_html)
+    header_row = pn.Row(plot_header, save_controls, save_h5ad_button, export_html_button,
+                        sizing_mode="stretch_width", margin=0)
     plot_area = pn.Column(header_row, save_figure_status, save_h5ad_status, bokeh_pane,
                           sizing_mode="stretch_both", margin=0)
     return pn.Row(sidebar, plot_area, sizing_mode="stretch_both")

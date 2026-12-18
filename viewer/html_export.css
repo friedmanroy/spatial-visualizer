@@ -1,0 +1,29 @@
+html, body { margin: 0; height: 100%; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13px; color: #222; }
+#sv-app { display: flex; height: 100vh; }
+#sv-side { width: 290px; flex: none; overflow-y: auto; padding: 12px 14px; box-sizing: border-box; border-right: 1px solid #ddd; background: #fafafa; }
+#sv-main { flex: 1; min-width: 0; position: relative; }
+#sv-main > div { position: absolute; inset: 0; }
+.sv-label { display: block; font-weight: 600; margin: 12px 0 4px; }
+#sv-side select, #sv-side input[type=text] { width: 100%; box-sizing: border-box; padding: 4px; font-size: 13px; }
+.sv-modes { display: flex; gap: 12px; }
+.sv-mode-box { margin-top: 4px; }
+.sv-buttons { display: flex; gap: 6px; margin: 6px 0; }
+.sv-buttons button, .sv-range button { font-size: 12px; padding: 2px 8px; }
+.sv-legend { max-height: 45vh; overflow-y: auto; border: 1px solid #e3e3e3; background: white; padding: 4px; }
+.sv-cat { display: flex; align-items: center; gap: 6px; padding: 1px 0; cursor: pointer; }
+.sv-swatch { width: 12px; height: 12px; flex: none; border-radius: 2px; border: 1px solid rgba(0, 0, 0, 0.2); }
+.sv-cat-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sv-cat-n { color: #888; font-size: 11px; }
+.sv-channel { margin: 6px 0 10px; display: grid; grid-template-columns: 22px 1fr; gap: 4px; align-items: center; }
+.sv-dot { color: white; font-weight: 700; font-size: 11px; text-align: center; border-radius: 3px; padding: 3px 0; }
+.sv-range { grid-column: 2; display: flex; gap: 4px; align-items: center; color: #666; }
+.sv-num { width: 70px; font-size: 12px; padding: 2px; }
+.sv-bad { outline: 2px solid #d62728; }
+.sv-hint { color: #777; font-size: 12px; }
+.sv-check { display: block; margin-top: 12px; }
+.sv-status { color: #777; margin-top: 10px; min-height: 16px; }
+.sv-info { color: #666; font-size: 12px; margin-top: 18px; line-height: 1.5; border-top: 1px solid #e3e3e3; padding-top: 8px; }
+.sv-picker { position: relative; }
+.sv-suggest { position: absolute; top: 100%; left: 0; right: 0; z-index: 10; max-height: 220px; overflow-y: auto; background: white; border: 1px solid #ccc; border-top: none; box-shadow: 0 4px 10px rgba(0, 0, 0, 0.15); }
+.sv-option { padding: 3px 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sv-option:hover, .sv-option.sv-active { background: #e8f0fe; }
