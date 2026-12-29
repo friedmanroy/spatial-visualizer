@@ -1,4 +1,4 @@
-"""The 'Spatial' tab: per-sample hexagon/square/circle rendering + Field / Gene & Pathway coloring."""
+"""The 'Spatial' tab: per-sample hexagon/square/circle rendering + Field / Gene & pathway & LR coloring."""
 from __future__ import annotations
 
 import asyncio
@@ -17,7 +17,7 @@ from . import xenium, xenium_layers
 from .file_picker import DATA_FILE_PATTERN, build_path_picker
 from .state import ALL_SAMPLES, top_k_per_row
 from .collapsible import Collapsible
-from .color_controls import ColorControls, keep_filled
+from .color_controls import EXPRESSION_MODE, ColorControls, keep_filled
 from .celltype_controls import results_html
 from .color_controls import HINT_STYLE as _HINT_STYLE
 from .colors import GRAY_RGBA
@@ -33,6 +33,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     # The plot's own title is replaced by the HTML header above it (plot_header), which
     # can use bold/colored text for what's shown and how it's colored.
     fig = spatial_plot.make_figure(title=None)
+    scale_bar = spatial_plot.add_scale_bar(fig)  # shown when the sample's scale is known
     geom_cache: dict[str, tuple] = {}
 
     def update_background():
@@ -59,17 +60,20 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
                     "ones have too little data (the hexagon filter, under Leiden).")
     # Edge lengths are converted to widths in cell spacings with the largest sample's spacing.
     hex_spacing = dataset.sample_lattice(dataset.largest_sample()).spacing
+    # ... and given in µm when the scale is known (pts otherwise): this spacing in that unit.
+    hex_um = dataset.sample_um_per_unit(dataset.largest_sample())
+    edge_spacing = hexbin.edge_spacing(hex_spacing, hex_um)
     bin_width = pn.widgets.FloatInput(
-        name=hexbin.EDGE_LABEL,
+        name=hexbin.edge_label(hex_um),
         # The width the load page pooled spots with, if it did (so what's drawn matches what
         # was clustered and cell-typed); else the automatic one.
-        value=hexbin.edge_length(dataset.analysis_width or dataset.default_hex_factor(), hex_spacing),
+        value=hexbin.edge_length(dataset.analysis_width or dataset.default_hex_factor(), edge_spacing),
         sizing_mode="stretch_width", visible=bin_toggle.value,
-        description=hexbin.EDGE_DESCRIPTION, **hexbin.edge_input_range(hex_spacing),
+        description=hexbin.edge_description(hex_um), **hexbin.edge_input_range(edge_spacing),
     )
 
     def bin_factor() -> float:
-        return hexbin.width_factor(bin_width.value, hex_spacing)
+        return hexbin.width_factor(bin_width.value, edge_spacing)
 
     bin_width_note = pn.pane.HTML("", styles=_HINT_STYLE, margin=(0, 5, 4, 5), sizing_mode="stretch_width",
                                   visible=bin_toggle.value)
@@ -423,7 +427,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
 
     def fill_top_genes(which: str, src, formatter, meta: dict, rows: np.ndarray, binning):
         """Sets the tooltip's `meta`, with the most expressed genes of `rows` (or of
-        `binning`'s bins) once known, if the meta shows them (Gene & Pathway mode)."""
+        `binning`'s bins) once known, if the meta shows them (Gene & pathway & LR mode)."""
         st = top_state[which]
         if "top" not in meta:
             hover.set_meta(formatter, meta)
@@ -445,7 +449,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
                     src.data[col] = values
                 st["names"] = names
                 current = formatter.args.get("meta", {})
-                if "top" in current:  # still in Gene & Pathway mode
+                if "top" in current:  # still in Gene & pathway & LR mode
                     hover.set_meta(formatter, {**current, "top": names})
 
         cached = dataset.top_genes(rows, binning, k, cached_only=True)
@@ -728,12 +732,12 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
 
     controls = ColorControls(
         get_dataset, get_pathways, on_change=recolor_only, get_active_indices=get_active_indices,
-        get_hex_width=lambda: bin_factor() if bin_toggle.value else None,
+        get_hex_width=lambda: bin_factor() if bin_toggle.value else None, busy=state.busy,
     )
 
     def color_by_genes(genes: list[str]):
         with pn.io.hold():
-            controls.mode.value = "Gene & Pathway"
+            controls.mode.value = EXPRESSION_MODE
             controls.expr_mode.value = "Gene"
             controls.set_genes(genes)
 
@@ -815,14 +819,14 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     # its hexagon's result; other data on its cells.
     hexes = dataset.analysis_width is not None
     leiden_width = pn.widgets.FloatInput(
-        name=hexbin.EDGE_LABEL,
+        name=hexbin.edge_label(hex_um),
         value=bin_width.value, visible=hexes,
         sizing_mode="stretch_width",
-        description=hexbin.EDGE_DESCRIPTION, **hexbin.edge_input_range(hex_spacing),
+        description=hexbin.edge_description(hex_um), **hexbin.edge_input_range(edge_spacing),
     )
 
     def leiden_factor() -> float:
-        return hexbin.width_factor(leiden_width.value, hex_spacing)
+        return hexbin.width_factor(leiden_width.value, edge_spacing)
 
     hex_filter_box = pn.Column(state.hex_filter.layout, sizing_mode="stretch_width", margin=0, visible=hexes)
     # Before any other watcher: an emptied number box gets its last value back.
@@ -838,19 +842,25 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     def update_bin_width_note(*events):
         bin_width_note.object = width_note(bin_factor())
 
+    def update_scale_bar():
+        """The scale bar at the shown sample's scale (an aligned sample has its own; hidden
+        if unknown, or for samples side by side at different scales)."""
+        spatial_plot.set_scale_bar(scale_bar, dataset.sample_um_per_unit(sample_select.value))
+
     def update_hex_filter_info(*events):
         if hexes:
             state.hex_filter.show(dataset, single_sample(), leiden_factor(), dataset.cell_totals())
 
     update_bin_width_note()
     update_hex_filter_info()
+    update_scale_bar()
     leiden_width.param.watch(update_hex_filter_info, "value")
     bin_width.param.watch(update_bin_width_note, "value")
 
     async def on_run_leiden(event):
         leiden_status.object = ""
         gene_filter = state.gene_filter.value
-        detail = (f"on hexagons with {leiden_width.value:g} pts edges" if hexes
+        detail = (f"on hexagons with {leiden_width.value:g} {'µm' if hex_um else 'pts'} edges" if hexes
                   else f"on all {dataset.adata.n_obs:,} cells") + (
             f", resolution {leiden_resolution.value:g}, {gene_filter.describe()}")
         try:
@@ -1056,6 +1066,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
                 update_bg_image()
                 update_bin_width_note()
                 update_hex_filter_info()
+                update_scale_bar()
                 controls.update_category_counts()
                 regions_panel.refresh()
                 show_aligned_image(event.new)
@@ -1160,6 +1171,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         with pn.io.hold():
             update_bin_width_note()
             update_hex_filter_info()
+            update_scale_bar()
             show_aligned_image(sample_id)
             redraw_full(sample_id)
 
@@ -1248,7 +1260,8 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
                 keep &= np.asarray(drawn, dtype=bool)
             layers.append(figure_export.Layer(x[keep], y[keep], np.asarray(data["fill_color"])[keep], shape, props))
             codes.append(np.asarray(data["hv_code"])[keep])
-        spec = figure_export.FigureSpec(box, layers, alpha=cell_opacity.value)
+        spec = figure_export.FigureSpec(box, layers, alpha=cell_opacity.value,
+                                        um_per_unit=dataset.sample_um_per_unit(sample_select.value))
         add_coloring(spec, controls, dataset, codes)
         if regions_panel.show_outlines.value:
             spec.regions = [(r.name, r.color, r.polygons)
@@ -1272,8 +1285,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         return "_".join(parts)
 
     def channel_names() -> list[str]:
-        is_gene = controls.expr_mode.value == "Gene"
-        return [w["gene"].value.strip() if is_gene else w["pathway"].value for w in controls.channel_widgets.values()]
+        return controls.channel_names()
 
     def prepare_figure():
         spec = figure_spec()

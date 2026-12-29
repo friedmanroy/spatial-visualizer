@@ -13,7 +13,7 @@ import json
 import numpy as np
 from bokeh.models import CustomJSHover, HoverTool
 
-#: how many of each cell's (or bin's) most expressed genes the Gene & Pathway tooltip lists
+#: how many of each cell's (or bin's) most expressed genes the Gene & pathway & LR tooltip lists
 N_TOP_GENES = 5
 #: columns holding those genes, as codes into the tooltip meta's `top` names (-1: none)
 TOP_COLUMNS = tuple(f"hv_t{j}" for j in range(N_TOP_GENES))

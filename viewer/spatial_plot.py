@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
-from bokeh.models import CustomJS
+from bokeh.models import CustomJS, MetricLength, Range1d, ScaleBar
 from bokeh.plotting import figure
 from sklearn.neighbors import NearestNeighbors
 
@@ -122,7 +122,7 @@ def marker_props(shape: str, lattice: Lattice, scale: float = 1.0) -> dict:
 
 #: background for Field (categorical/binned obs) coloring - light, so category colors read clearly
 BG_FIELD = "#ffffff"
-#: background for Gene & Pathway RGB coloring - neutral gray, so low/zero expression
+#: background for Gene & pathway & LR RGB coloring - neutral gray, so low/zero expression
 #: (near-black in the RGB blend) still stands out instead of vanishing into the background
 BG_EXPRESSION = "#999999"
 
@@ -142,6 +142,41 @@ def make_figure(title: str = "Spatial view") -> figure:
     fig.axis.visible = False
     keep_scale_on_resize(fig)
     return fig
+
+
+def add_scale_bar(fig, outside: bool = False) -> ScaleBar:
+    """A scale bar in the plot's corner - or, `outside`, in a strip of its own under the
+    plot, where it covers nothing - hidden until set_scale_bar gives it a scale. The browser
+    draws it from the plot's current x range (in µm: the bar's own range, kept at the x
+    range times the scale), so it follows every zoom and pan, snapping to a round length
+    about a fifth of the plot wide."""
+    um_range = Range1d(0.0, 1.0)
+    bar = ScaleBar(range=um_range, unit="µm", dimensional=MetricLength(),
+                   location="left" if outside else "bottom_left", orientation="horizontal",
+                   bar_length=0.2, length_sizing="adaptive", visible=False, tags=[1.0],
+                   background_fill_color="white", background_fill_alpha=0.75, border_line_color=None,
+                   bar_line_width=2, label_text_font_size="12px")
+    sync = CustomJS(args=dict(src=fig.x_range, dst=um_range, bar=bar), code="""
+        const s = bar.tags[0] || 1;
+        if (Number.isFinite(src.start) && Number.isFinite(src.end))
+            dst.setv({start: src.start * s, end: src.end * s});
+    """)
+    fig.x_range.js_on_change("start", sync)
+    fig.x_range.js_on_change("end", sync)
+    bar.js_on_change("tags", sync)
+    bar.js_on_change("visible", sync)
+    fig.add_layout(bar, "below" if outside else "center")
+    return bar
+
+
+def set_scale_bar(bar: ScaleBar, um_per_unit: float | None):
+    """Shows `bar` for coordinates `um_per_unit` µm per unit, or hides it if that's unknown."""
+    if not um_per_unit:
+        bar.visible = False
+        return
+    if bar.tags != [um_per_unit]:
+        bar.tags = [float(um_per_unit)]
+    bar.visible = True
 
 
 #: When the plot changes size (a line above it appears or goes, the window is resized),

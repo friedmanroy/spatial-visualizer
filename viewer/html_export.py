@@ -333,6 +333,13 @@ def _field_values(dataset, name: str, choice: LevelChoice) -> tuple[np.ndarray, 
     return majority[choice.kept].astype(np.int16), share[choice.kept].astype(np.float32)
 
 
+def _common_scale(dataset, samples: list[str]) -> float | None:
+    """The exported samples' µm per coordinate unit, if known and the same for all of them."""
+    scales = {dataset.sample_um_per_unit(s) for s in samples}
+    scales = {None if v is None else round(v, 9) for v in scales}
+    return scales.pop() if len(scales) == 1 else None
+
+
 def build_export(dataset, pathways: dict, options: ExportOptions, report=_no_report) -> dict:
     """Everything the page shows, as JSON-ready data (see html_export.js for its layout)."""
     genes = export_genes(dataset, options)
@@ -371,6 +378,8 @@ def build_export(dataset, pathways: dict, options: ExportOptions, report=_no_rep
         "r": _b64(np.concatenate(radii).astype(np.float32)),
         "sample": _b64(np.concatenate(sample_of).astype(np.uint16)),
         "count": _b64(np.concatenate(counts).astype(np.int32)),
+        # µm per coordinate unit, for the scale bar (None: unknown, or samples at different scales)
+        "um_per_unit": _common_scale(dataset, [c.sample for c in choices]),
     }
 
     # Genes, sample by sample (one sample's pooled matrix in memory at a time).
@@ -483,6 +492,8 @@ def _figure(data: dict):
              text_font_size="14px", text_color="#333333")
     regions = ColumnDataSource(data={"xs": [], "ys": [], "color": []}, name="sv_regions")
     fig.multi_line(xs="xs", ys="ys", line_color="color", line_width=2, source=regions, name="sv_region_renderer")
+    if data.get("um_per_unit"):  # under the plot, following its zoom
+        spatial_plot.set_scale_bar(spatial_plot.add_scale_bar(fig, outside=True), data["um_per_unit"])
     return fig
 
 

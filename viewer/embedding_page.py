@@ -30,7 +30,7 @@ from . import regions as regions_mod
 from .regions_panel import set_outline_data
 from .celltype_controls import results_html
 from .collapsible import Collapsible
-from .color_controls import HINT_STYLE, _SWATCH_CSS, _SWATCH_SIZE, ColorControls, keep_filled
+from .color_controls import EXPRESSION_MODE, HINT_STYLE, _SWATCH_CSS, _SWATCH_SIZE, ColorControls, keep_filled
 from .colors import GRAY_RGBA, default_categorical_palette
 from .figure_saving import add_coloring, figure_save_controls
 from .file_picker import ask_save_path
@@ -359,11 +359,11 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
     def get_dataset():
         return ds
 
-    controls = ColorControls(get_dataset, lambda: state.pathways, on_change=recolor)
+    controls = ColorControls(get_dataset, lambda: state.pathways, on_change=recolor, busy=state.busy)
 
     def color_by_genes(genes: list[str]):
         with pn.io.hold():
-            controls.mode.value = "Gene & Pathway"
+            controls.mode.value = EXPRESSION_MODE
             controls.expr_mode.value = "Gene"
             controls.set_genes(genes)
 
@@ -796,10 +796,7 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
         if controls.mode.value == "Field":
             what = controls.field_select.value or "cells"
         else:
-            is_gene = controls.expr_mode.value == "Gene"
-            names = [w["gene"].value.strip() if is_gene else w["pathway"].value
-                     for w in controls.channel_widgets.values()]
-            what = "_".join(nm for nm in names if nm) or "expression"
+            what = "_".join(nm for nm in controls.channel_names() if nm) or "expression"
         return "_".join([os.path.splitext(ds.name)[0], view["key"] or "embedding", what])
 
     def prepare_figure():
