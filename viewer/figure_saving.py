@@ -66,9 +66,7 @@ def add_coloring(spec: figure_export.FigureSpec, controls, dataset, codes: list[
     among `codes`, the hv_code of the cells drawn) or a numeric field's colorbar."""
     spec.expression = controls.mode.value != "Field"
     if spec.expression:
-        is_gene = controls.expr_mode.value == "Gene"
-        spec.channels = {label: (w["gene"].value.strip() if is_gene else w["pathway"].value)
-                         for label, w in controls.channel_widgets.items()}
+        spec.channels = dict(zip(controls.channel_widgets, controls.channel_names()))
     elif controls.field_select.value:
         field = controls.field_select.value
         fs = dataset.classify(field)

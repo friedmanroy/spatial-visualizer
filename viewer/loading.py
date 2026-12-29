@@ -11,7 +11,7 @@ import os
 
 import numpy as np
 
-from . import add_samples, clustering, hexbin, prepool, xenium
+from . import add_samples, clustering, hexbin, prepool, scale, xenium
 from .cache import ColorCache
 from .state import Dataset, coordinate_keys, guess_spatial_key, read_h5ad_matrix, read_viewer_file
 
@@ -68,11 +68,15 @@ def _read_one(path: str, coords: str | None, layer: str | None, sample_col: str 
 
 def load_dataset(paths: list[str], names: list[str] | None = None, coords: str | None = None,
                  layer: str | None = None, sample_col: str | None = None, hex_edge: float | None = None,
+                 um_per_unit: float | None | str = "auto",
                  normalize: bool = False, pool: bool = True, report=_print) -> Dataset:
     """The Dataset the viewer would open, from one or more files (each a sample under its
     name when several are given). `sample_col`: the obs column separating samples (default:
     the one remembered for the file); `hex_edge`: the analysis hexagons' edge length in
-    coordinate units, for samples of more than hexbin.BINNING_THRESHOLD spots (default: the
+    µm if the coordinates' scale is known (scale.py, or chosen for the file on the start
+    page), else in coordinate units; `um_per_unit`: µm per coordinate unit, None for unknown, or
+    "auto" (the default): what was chosen for the file on the start page, else what the file says;
+    for samples of more than hexbin.BINNING_THRESHOLD spots (default: the
     start page's suggestion); `normalize`: normalize_total the hexagons (or cells), as the
     start page's checkbox."""
     paths = [xenium.xenium_dir(p) if xenium.is_xenium(p) else p for p in paths]
@@ -107,6 +111,12 @@ def load_dataset(paths: list[str], names: list[str] | None = None, coords: str |
     ds = Dataset(adata, name=name)
     ds.color_cache = cache
     ds.pooled_from = pooled_from
+    if um_per_unit == "auto":
+        saved, um = cache.get_scale(coords or "spatial")
+        ds.um_per_unit = um if saved else scale.detect(adata, coords or "spatial")[0]
+    else:
+        ds.um_per_unit = um_per_unit
+    report(f"Scale: {f'{ds.um_per_unit:.4g} µm per coordinate unit' if ds.um_per_unit else 'unknown (lengths in pts)'}")
     report(f"Inspecting the {len(adata.obs.columns)} obs columns")
     options = ds.field_options()
     if col is not None and (col not in options or ds.classify(col).kind != "categorical"):
@@ -117,7 +127,7 @@ def load_dataset(paths: list[str], names: list[str] | None = None, coords: str |
     largest = ds.largest_sample()
     spacing = ds.sample_lattice(largest).spacing
     if ds.largest_sample_size() > hexbin.BINNING_THRESHOLD:
-        ds.analysis_width = (hexbin.width_factor(hex_edge, spacing) if hex_edge
+        ds.analysis_width = (hexbin.width_factor(hex_edge, hexbin.edge_spacing(spacing, ds.um_per_unit)) if hex_edge
                              else hexbin.default_width_factor(ds.sample_extent(largest), spacing))
     ds.hex_filter = hexbin.HexFilter(normalize=raw and normalize)
     if raw:

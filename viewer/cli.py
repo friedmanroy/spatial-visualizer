@@ -100,8 +100,14 @@ def export_html_main(argv: list[str]) -> int:
     parser.add_argument("--coords", help="obsm key with the coordinates (default: guessed, as the start page does)")
     parser.add_argument("--layer", help="layer to read genes from instead of .X")
     parser.add_argument("--hex-edge", type=float,
-                        help="edge length of the analysis hexagons, in coordinate units, for samples of more "
+                        help="edge length of the analysis hexagons - in µm if the coordinates' scale is known "
+                             "(Xenium, Visium, Open-ST puck variables, or chosen on the start page), else in "
+                             "coordinate units - for samples of more "
                              "than 1,000,000 spots (default: the start page's suggestion)")
+    parser.add_argument("--um-per-unit", "--um-per-pixel", dest="um_per_unit", metavar="UM",
+                        help="how many µm one coordinate unit (pixel) is, overriding what the file says "
+                             "(Xenium, Visium, Open-ST puck variables) or was chosen on the start page; "
+                             "'none' for unknown. Sets the scale bar and makes --hex-edge µm")
     parser.add_argument("--normalize", action="store_true",
                         help="normalize each hexagon's total counts (normalize_total), as the start page's checkbox")
     parser.add_argument("--no-pool", action="store_true",
@@ -115,11 +121,22 @@ def export_html_main(argv: list[str]) -> int:
                         help="leave out mitochondrial genes, as the default gene filter does")
     args = parser.parse_args(argv)
     split = lambda s: None if s is None else [x.strip() for x in s.split(",") if x.strip()]
+    um_per_unit = "auto"
+    if args.um_per_unit is not None:
+        if args.um_per_unit.strip().lower() in ("none", "unknown"):
+            um_per_unit = None
+        else:
+            try:
+                um_per_unit = float(args.um_per_unit)
+            except ValueError:
+                parser.error(f"--um-per-unit: '{args.um_per_unit}' isn't a number or 'none'")
+            if not um_per_unit > 0:
+                parser.error("--um-per-unit must be above 0 (or 'none')")
 
     print(f"{APP_NAME_AND_VERSION}: exporting HTML", flush=True)
     try:
         ds = loading.load_dataset(args.inputs, names=split(args.names), coords=args.coords, layer=args.layer,
-                                  sample_col=args.sample_column, hex_edge=args.hex_edge,
+                                  sample_col=args.sample_column, hex_edge=args.hex_edge, um_per_unit=um_per_unit,
                                   normalize=args.normalize, pool=not args.no_pool)
         pathways = (pathways_mod.load_pathways(args.pathways, include_custom=False) if args.pathways
                     else pathways_mod.load_pathways(DEFAULT_PATHWAYS_PATH))

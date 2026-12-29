@@ -169,9 +169,9 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
         "or with landmarks, then <b>Apply</b>.",
         styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 5))
     auto_status = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 5), styles={"font-size": "13px"})
-    hex_size = pn.widgets.EditableFloatSlider(name=hexbin.EDGE_LABEL, start=0.1, end=1.0, value=0.5,
+    hex_size = pn.widgets.EditableFloatSlider(name=hexbin.edge_label(dataset.um_per_unit), start=0.1, end=1.0, value=0.5,
                                               sizing_mode="stretch_width")
-    hex_size_hint = pn.pane.HTML("Starts at the Spatial tab's size. " + hexbin.EDGE_DESCRIPTION,
+    hex_size_hint = pn.pane.HTML("Starts at the Spatial tab's size. " + hexbin.edge_description(dataset.um_per_unit),
                                  styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 5))
     opacity = pn.widgets.FloatSlider(name="Cell opacity (lower to see the image)", start=0.0, end=1.0,
                                      step=0.05, value=0.7, sizing_mode="stretch_width")
@@ -283,7 +283,8 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
 
     def show_hex_size(sample: str):
         """The size slider in the sample's own units, at the current width."""
-        spacing = sample_base(sample)[0]
+        # (The original coordinates: the file's own scale.)
+        spacing = hexbin.edge_spacing(sample_base(sample)[0], dataset.um_per_unit)
         with hold_sync():
             hex_size.param.update(**hexbin.edge_input_range(spacing),
                                   value=hexbin.edge_length(hex_factor["value"], spacing))
@@ -292,7 +293,8 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
         if syncing["on"]:
             return
         sample = sample_select.value
-        hex_factor["value"] = hexbin.width_factor(event.new, sample_base(sample)[0])
+        hex_factor["value"] = hexbin.width_factor(event.new, hexbin.edge_spacing(sample_base(sample)[0],
+                                                                                  dataset.um_per_unit))
         with pn.io.hold():
             binning = get_geometry(sample)[0]
             set_sim(get_sim(), base_r=binning.width / np.sqrt(3))

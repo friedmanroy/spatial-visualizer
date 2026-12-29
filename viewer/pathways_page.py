@@ -1,6 +1,6 @@
 """The 'Pathways' tab: lets the user add their own gene sets (from a comma / line
 separated gene list), which are saved to cache/custom_pathways.json and immediately
-offered in the Gene & Pathway coloring on the other tabs.
+offered in the Gene & pathway & LR coloring on the other tabs.
 """
 from __future__ import annotations
 
@@ -94,7 +94,7 @@ def build_pathways_page(state) -> pn.viewable.Viewable:
         pathways_changed(name)
         status.object = (
             f"{'Updated' if replaced else 'Added'} **{name}** ({len(genes)} genes). "
-            "It's now available in the Gene & Pathway coloring." + match_report(genes)
+            "It's now available in the Gene & pathway & LR coloring." + match_report(genes)
         )
         name_input.value = description_input.value = genes_input.value = ""
 
@@ -114,7 +114,7 @@ def build_pathways_page(state) -> pn.viewable.Viewable:
 
     page = pn.Column(
         "### Add a pathway",
-        "Paste a list of genes to use as a gene set in the **Gene & Pathway** coloring. "
+        "Paste a list of genes to use as a gene set in the **Gene & pathway & LR** coloring. "
         "Adding a pathway with the name of one you added before replaces it. Your pathways are "
         f"saved on this computer (`{pathways_mod.CUSTOM_PATHWAYS_PATH}`) and loaded "
         "automatically next time, alongside the default ones.",

@@ -25,6 +25,7 @@ import panel as pn
 import scipy.sparse as sp
 
 from . import add_samples, cell_cycle, clustering, embeddings, hexbin, prepool, windows, xenium
+from . import scale as scale_mod
 from . import pathways as pathways_mod
 from .cache import ColorCache
 from .color_controls import HINT_STYLE, keep_filled
@@ -206,10 +207,22 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         options=[NO_SPLIT], width=_COLUMN_WIDTH - 20,
     )
 
+    # The coordinates' scale: µm per unit, as found in the file (scale.py) or entered - or
+    # unknown, when lengths stay in coordinate units (pts).
+    scale_input = pn.widgets.FloatInput(
+        name="Scale (µm per coordinate unit)", value=1.0, start=1e-9, step=0.01, width=260,
+        description="How many µm one unit of the coordinates is. Hexagon sizes, the scale bar and Cell-Cell "
+                    "neighborhood radii use it. Filled in when the file says (Xenium, Visium scale factors, "
+                    "Open-ST / spacemake puck variables); check it against the spot / cell spacing below.")
+    keep_filled(scale_input)
+    scale_unknown = pn.widgets.Checkbox(name=scale_mod.UNKNOWN, value=True, margin=(32, 5, 5, 15))
+    scale_hint = hint()
+    scale_box = pn.Column(pn.Row(scale_input, scale_unknown, margin=0), scale_hint, margin=0, visible=False)
+
     # 2. Hexagons - only for samples too large to analyse spot by spot.
     unit_info = hint()
     hex_width = pn.widgets.FloatInput(
-        name=hexbin.EDGE_LABEL, value=None, width=340, description=hexbin.EDGE_DESCRIPTION,
+        name=hexbin.edge_label(None), value=None, width=340, description=hexbin.edge_description(None),
     )
     keep_filled(hex_width)
     hex_width_note = hint()
@@ -243,7 +256,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
     hex_step = _step("2. Hexagons", unit_info, hex_box)
     steps = pn.Row(
         pn.Column(
-            _step("1. Data", coords_select, layer_select, data_hint, sample_col_select),
+            _step("1. Data", coords_select, layer_select, data_hint, sample_col_select, scale_box),
             hex_step,
             width=_COLUMN_WIDTH, margin=(0, 40, 0, 0),
         ),
@@ -260,6 +273,9 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
 
     holder = {"dataset": None, "raw": False, "aggregated": False, "extent": (0.0, 0.0), "spacing": 1.0,
               "width_subject": "The sample", "header": None,
+              # µm per coordinate unit in effect (None: unknown), where it came from, and whether
+              # its widgets are being set (not a choice of the user's)
+              "scale": None, "scale_source": "", "scale_sync": False,
               # the file open, its AnnData, the file's own obsm['spatial'] (None if it has none),
               # the obsm key chosen for the coordinates (None: not spatial) and the layer read as .X
               "path": None, "adata": None, "file_spatial": None, "spatial_key": None, "layer": None,
@@ -271,11 +287,59 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
     def unit_word(plural: bool = True) -> str:
         return ("hexagons" if plural else "hexagon") if holder["aggregated"] else ("cells" if plural else "cell")
 
+    def edge_spacing() -> float:
+        """The largest sample's spot spacing in the edge input's unit (µm if the scale is known)."""
+        return hexbin.edge_spacing(holder["spacing"], holder["scale"])
+
     def chosen_factor() -> float | None:
         """The hexagon width asked for, in cell spacings (None if not pooling into hexagons)."""
         if not holder["aggregated"] or not hex_width.value:
             return None
-        return hexbin.width_factor(hex_width.value, holder["spacing"])
+        return hexbin.width_factor(hex_width.value, edge_spacing())
+
+    def set_edge_input(factor: float):
+        """The edge length input in the current unit, at `factor` cell spacings wide."""
+        um = holder["scale"]
+        hex_width.param.update(name=hexbin.edge_label(um), description=hexbin.edge_description(um),
+                               **hexbin.edge_input_range(edge_spacing()))
+        hex_width.value = hexbin.edge_length(factor, edge_spacing())
+
+    def show_scale(value: float | None, source: str):
+        """Puts a scale (found, remembered or None) in its widgets, without it counting as a change."""
+        holder["scale"], holder["scale_source"] = value, source
+        holder["scale_sync"] = True
+        try:
+            with pn.io.hold():
+                scale_unknown.value = value is None
+                scale_input.disabled = value is None
+                if value is not None:
+                    scale_input.value = value
+        finally:
+            holder["scale_sync"] = False
+
+    def update_scale_hint():
+        um, spacing = holder["scale"], holder["spacing"]
+        unit = "spots / cells" if not holder["aggregated"] else "spots"
+        source = holder["scale_source"]
+        where = f"{source[0].upper()}{source[1:]}." if source else ""
+        if um is None:
+            scale_hint.object = (f"{where} Lengths are given in coordinate units (pts); "
+                                 f"the {unit} are about {spacing:.3g} pts apart.").strip()
+        else:
+            scale_hint.object = (f"{where} The {unit} are about <b>{spacing * um:.3g} µm</b> apart; "
+                                 "lengths are given in µm.").strip()
+
+    def on_scale_change(*events):
+        if holder["scale_sync"]:
+            return
+        factor = chosen_factor()  # (in the old unit)
+        holder["scale"] = None if scale_unknown.value else float(scale_input.value)
+        holder["scale_source"] = ""
+        scale_input.disabled = scale_unknown.value
+        with pn.io.hold():
+            if holder["aggregated"]:
+                set_edge_input(factor or hexbin.default_width_factor(holder["extent"], holder["spacing"]))
+            update_texts()
 
     def update_texts(*events):
         """Labels and hints that name what is analysed - hexagons or cells."""
@@ -298,6 +362,8 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
                 f"{where.capitalize()} has {largest:,} cells (at most {hexbin.BINNING_THRESHOLD:,}): they're "
                 "analysed one by one, no hexagons needed.")
         hex_box.visible = holder["aggregated"]
+        scale_box.visible = ds.is_spatial
+        update_scale_hint()
         hex_width_note.object = hexbin.width_note(holder["extent"], holder["spacing"], chosen_factor(),
                                                   holder["width_subject"])
         if holder["raw"]:
@@ -363,8 +429,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         size, holder["extent"], holder["spacing"] = await asyncio.to_thread(measure)
         holder["aggregated"] = size > hexbin.BINNING_THRESHOLD
         holder["width_subject"] = "The largest sample" if len(ds.sample_ids) > 1 else "The sample"
-        suggested = hexbin.edge_length(hexbin.default_width_factor(holder["extent"], holder["spacing"]), holder["spacing"])
-        hex_width.param.update(value=suggested, **hexbin.edge_input_range(holder["spacing"]))
+        set_edge_input(hexbin.default_width_factor(holder["extent"], holder["spacing"]))
         update_texts()
         await update_hex_filter_info()
 
@@ -386,6 +451,8 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         update_texts()
 
     sample_col_select.param.watch(on_samples_change, "value")
+    scale_input.param.watch(on_scale_change, "value")
+    scale_unknown.param.watch(on_scale_change, "value")
     hex_width.param.watch(lambda e: update_texts(), "value")
     hex_width.param.watch(update_hex_filter_info, "value")
     leiden_checkbox.param.watch(on_leiden_toggle, "value")
@@ -659,6 +726,12 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         state.gene_filter.set_genes(adata.var_names)
         remember_folder_of(multi[0][0] if multi else path)
         holder["dataset"], holder["raw"] = ds, raw
+        # The coordinates' scale: the user's earlier choice for this file and key, else the file's own.
+        saved, um = ds.color_cache.get_scale(holder["spatial_key"])
+        if saved:
+            show_scale(um, "your earlier choice for this file" if um else "")
+        else:
+            show_scale(*scale_mod.detect(adata, holder["spatial_key"]))
 
         busy.step(f"Inspecting the {len(adata.obs.columns)} obs columns")
 
@@ -748,6 +821,9 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         sample_col = None if sample_col_select.value == NO_SPLIT else sample_col_select.value
         ds.set_sample_column(sample_col)
         ds.analysis_width = chosen_factor()
+        ds.um_per_unit = holder["scale"] if ds.is_spatial else None
+        if ds.color_cache is not None and ds.is_spatial:
+            ds.color_cache.set_scale(holder["spatial_key"], holder["scale"])
         state.hex_filter.normalize = holder["raw"] and normalize_checkbox.value
         ds.hex_filter = state.hex_filter.value
         # Before anything reads the expression; only once, should opening be retried.
@@ -790,7 +866,8 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         cluster_col = None
         if leiden_checkbox.value:
             hexes = ds.analysis_width is not None
-            detail = ((f"on hexagons with {hex_width.value:g} pts edges over the " if hexes else "on all ")
+            detail = ((f"on hexagons with {hex_width.value:g} {scale_mod.length_label(holder['scale'])} edges over the "
+                       if hexes else "on all ")
                       + f"{ds.adata.n_obs:,} cells, " + gene_filter.describe())
             try:
                 async with busy.show("Running Leiden clustering...", detail):

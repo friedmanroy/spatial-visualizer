@@ -239,6 +239,11 @@ class Dataset:
         self.gene_filter = None
         self._background_masks: dict = {}
         self.pathway_score_cache: dict[str, np.ndarray | None] = {}
+        # How many µm one unit of the file's own coordinates is (scale.py; the load page's
+        # choice), or None if unknown. A sample aligned to an image has its own: sample_um_per_unit.
+        self.um_per_unit: float | None = None
+        # Cell-cell communication scores and what they're made from (cellcomm.py).
+        self.cellcomm_cache: dict[str, dict] = {}
         # Gene sets' per-bin scores (bin_gene_set_scores), and the one sample's pooled bin
         # profiles they were last scored on.
         self._gene_set_cache: dict[tuple, tuple] = {}
@@ -388,6 +393,22 @@ class Dataset:
                     self._grid_indices = np.concatenate([self._sample_indices[s] for s in self.sample_ids])
                 return self._grid_indices
         return self._sample_indices[sample_id]
+
+    def sample_um_per_unit(self, sample_id: str) -> float | None:
+        """µm per unit of the sample's coordinates as drawn: the file's scale, over the
+        uniform scale of the sample's alignment to an image, if aligned. For ALL_SAMPLES,
+        the samples' common one (None if they differ, or it's unknown)."""
+        if self.um_per_unit is None:
+            return None
+        if sample_id == ALL_SAMPLES:
+            scales = {round(self.sample_um_per_unit(s), 9) for s in self.sample_ids}
+            return scales.pop() if len(scales) == 1 else None
+        from . import alignment  # (it imports nothing from here, but keeps state light)
+        rec = alignment.records(self).get(sample_id)
+        if rec is None:
+            return self.um_per_unit
+        stretch = float(np.sqrt(abs(np.linalg.det(rec[1][:, :2]))))
+        return self.um_per_unit / stretch if stretch > 0 else None
 
     def sample_coords(self, sample_id: str) -> np.ndarray:
         if sample_id == ALL_SAMPLES:

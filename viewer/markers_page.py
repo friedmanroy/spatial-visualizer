@@ -186,7 +186,7 @@ def build_markers_page(state) -> pn.viewable.Viewable:
             for listener in state.pathway_listeners:
                 listener(PATHWAY_PREFIX + m.name)
         names = ", ".join(f"<b>{html.escape(PATHWAY_PREFIX + m.name)}</b>" for m in chosen)
-        say(f"Added {names} as pathway(s): on the Spatial tab choose <b>Gene &amp; Pathway</b> → "
+        say(f"Added {names} as pathway(s): on the Spatial tab choose <b>Gene &amp; pathway &amp; LR</b> → "
             "<b>Pathway</b> to color the tissue by them. They're listed on the Pathways tab.")
 
     switch_on_btn.on_click(on_switch_on)

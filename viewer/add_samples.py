@@ -131,7 +131,7 @@ def combine(loaded: Dataset, new: ad.AnnData, path: str, report=_no_report,
 
     ds = Dataset(combined, name=loaded.name)
     for attr in ("color_cache", "normalized_spots", "hex_filter", "analysis_width", "gene_filter",
-                 "pooled_from", "celltype_results", "hex_clusterings", "hex_cluster_filters"):
+                 "pooled_from", "celltype_results", "hex_clusterings", "hex_cluster_filters", "um_per_unit"):
         setattr(ds, attr, getattr(loaded, attr))
     ds.signed_fields = set(loaded.signed_fields)
     ds.allowed_fields = None if loaded.allowed_fields is None else set(loaded.allowed_fields) | {col}

@@ -33,10 +33,25 @@ DEFAULT_MIN_COUNTS = 15
 DEFAULT_MIN_GENE_DETECTION = 0.02
 #: hexagon widths stay within this many cell spacings
 _MIN_WIDTH_FACTOR, _MAX_WIDTH_FACTOR = 1.0, 100.0
-#: what the hexagon edge length inputs describe them with
-EDGE_LABEL = "Hexagon edge length (pts)"
-EDGE_DESCRIPTION = ("How long each of a hexagon's 6 sides is, in pts: the units of the coordinates in "
-                    "obsm['spatial']. A hexagon holds more spots / cells the longer they are.")
+
+
+def edge_label(um_per_unit: float | None) -> str:
+    """What a hexagon edge length input is called: in µm if the scale is known, else pts."""
+    return f"Hexagon edge length ({'µm' if um_per_unit else 'pts'})"
+
+
+def edge_description(um_per_unit: float | None) -> str:
+    """A hexagon edge length input's tooltip."""
+    unit = ("µm" if um_per_unit else
+            "pts: the units of the coordinates in obsm['spatial'] (their scale in µm isn't known)")
+    return (f"How long each of a hexagon's 6 sides is, in {unit}. A hexagon holds more spots / cells "
+            "the longer they are.")
+
+
+def edge_spacing(spacing: float, um_per_unit: float | None) -> float:
+    """A cell spacing (in coordinate units) in the unit edge lengths are given in - µm if
+    the scale is known - so edge_length / width_factor / edge_input_range take it as is."""
+    return spacing * (um_per_unit or 1.0)
 
 
 @dataclass(frozen=True)

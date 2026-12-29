@@ -1,6 +1,6 @@
-"""Shared 'Field' / 'Gene & Pathway' coloring controls, used by the Spatial page.
+"""Shared 'Field' / 'Gene & pathway & LR' coloring controls, used by the Spatial page.
 
-The Gene & Pathway section mirrors the TNBC viewer's layout closely: one shared
+The Gene & pathway & LR section mirrors the TNBC viewer's layout closely: one shared
 Gene/Pathway mode for all three channels, each channel's controls stacked vertically
 (not side by side) so they stay within the sidebar's width, with a per-channel Clear
 button and a small local-vs-whole-dataset histogram under each channel's name.
@@ -15,10 +15,12 @@ import panel as pn
 from bokeh.models import PrintfTickFormatter
 
 from . import background
+from . import cellcomm
 from . import colors as colors_mod
 from . import fields as fields_mod
 from . import histogram as histogram_mod
 from . import hover
+from . import lr_db
 from . import pathways as pathways_mod
 from .state import ALL_SAMPLES
 from .tooltips import with_tooltip
@@ -35,6 +37,14 @@ HINT_STYLE = {"font-size": "12px", "color": "#555", "line-height": "1.35"}
 #: typing the field's name in the search box finds it
 _FIELD_SUFFIX = " (field)"
 _PATHWAY_PROMPT = "Choose a pathway…"
+_CELLCOMM_PROMPT = "or pick a pathway (all its pairs)"
+#: the Gene & pathway & LR section's modes, by the key code uses for them
+#: the name of the gene / pathway / ligand-receptor coloring mode, next to "Field"
+EXPRESSION_MODE = "Gene & pathway & LR"
+#: Cell-Cell neighborhoods: the toggle's labels -> cellcomm.Neighborhood kinds
+_NBHD_KINDS = {"k nearest": "knn", "Radius (µm)": "radius"}
+_DEFAULT_RADIUS_UM = 100.0
+_EXPR_KINDS = {"Gene": "gene", "Pathway": "pathway", "Cell-Cell": "cellcomm"}
 #: how many of the most highly variable genes the gene dropdown offers
 _N_DROPDOWN_GENES = 200
 _DROPDOWN_PROMPT = f"or pick a continuous field / top-{_N_DROPDOWN_GENES} variable gene"
@@ -105,8 +115,11 @@ def _pathway_options(names: list[str]) -> dict[str, str]:
 
 
 class ColorControls:
-    def __init__(self, get_dataset, get_pathways, on_change, get_active_indices=None, get_hex_width=None):
+    def __init__(self, get_dataset, get_pathways, on_change, get_active_indices=None, get_hex_width=None,
+                 busy=None):
         self.get_dataset = get_dataset  # () -> Dataset | None
+        # The app's BusyOverlay, put up while Cell-Cell scores are computed (if given).
+        self.busy = busy
         self.get_pathways = get_pathways  # () -> dict
         self.on_change = on_change  # () -> None
         # () -> np.ndarray | None - positional indices, into the full dataset, of the
@@ -120,7 +133,7 @@ class ColorControls:
         # Outline style: the active choice is filled, the others white - so which mode
         # is on can be read at a glance (two shades of blue were hard to tell apart).
         self.mode = pn.widgets.RadioButtonGroup(
-            options=["Field", "Gene & Pathway"], value="Field", button_type="primary",
+            options=["Field", EXPRESSION_MODE], value="Field", button_type="primary",
             button_style="outline", sizing_mode="stretch_width", margin=(5, 5, 5, _INSET),
         )
         self.field_select = pn.widgets.Select(
@@ -170,7 +183,7 @@ class ColorControls:
         self.only_in_range = pn.widgets.Checkbox(name="Only color values in this range", value=False,
                                                  margin=(8, 0, 0, _INSET + 3))
         only_row, _ = with_tooltip(self.only_in_range,
-                                   "Cells outside the range are gray, and Gene & Pathway coloring is "
+                                   "Cells outside the range are gray, and Gene & pathway & LR coloring is "
                                    "narrowed to the cells inside it too.")
         self.continuous_box = pn.Column(
             pn.Row(self.palette_select, self.palette_reverse, margin=0, sizing_mode="stretch_width"),
@@ -191,9 +204,10 @@ class ColorControls:
         self._value_picker_cache: dict[str, tuple] = {}
 
         self.expr_mode = pn.widgets.RadioButtonGroup(
-            options=["Gene", "Pathway"], value="Gene", button_type="primary", button_style="outline",
+            options=list(_EXPR_KINDS), value="Gene", button_type="primary", button_style="outline",
             sizing_mode="stretch_width", margin=(5, 5, 5, _INSET),
         )
+        self._build_cellcomm_controls()
         self.filter_note = pn.pane.HTML(
             "", visible=False, sizing_mode="stretch_width", margin=(0, 5, 6, _INSET),
             styles={**HINT_STYLE, "color": "#7a4b00", "background": "#fff4dc",
@@ -202,7 +216,7 @@ class ColorControls:
 
         self.channel_widgets: dict[str, dict] = {}
         self._hold_fire = False  # set while several channels change at once (set_genes)
-        channel_blocks = [self.expr_mode, self.filter_note]
+        channel_blocks = [self.expr_mode, self.filter_note, self.cellcomm_box]
         for label in ("R", "G", "B"):
             gene_input = pn.widgets.AutocompleteInput(
                 name="", placeholder="Search any gene, e.g. Col1a1", sizing_mode="stretch_width",
@@ -211,6 +225,19 @@ class ColorControls:
             pathway_select = pn.widgets.Select(
                 name="", options={_PATHWAY_PROMPT: ""}, value="", visible=False,
                 sizing_mode="stretch_width", margin=(2, 2, 2, 2),
+            )
+            # Cell-Cell: a pair or pathway found by any of its genes or names, or a pathway
+            # picked in the dropdown under it. The channel's value (a pair's name, or a
+            # pathway) is kept in `cellcomm_value` - never drawn - which both mirror.
+            cellcomm_value = pn.widgets.TextInput(value="")
+            cellcomm_search = pn.widgets.AutocompleteInput(
+                name="", placeholder="Search a gene, pair or pathway, e.g. Cxcr4", options=[], visible=False,
+                min_characters=2, restrict=True, case_sensitive=False, search_strategy="includes",
+                sizing_mode="stretch_width", margin=(2, 2, 2, 2),
+            )
+            cellcomm_select = pn.widgets.Select(
+                name="", options={_CELLCOMM_PROMPT: ""}, value="", visible=False,
+                sizing_mode="stretch_width", margin=(0, 2, 2, _CHANNEL_LABEL_WIDTH + _INSET + 2),
             )
             # Browsable alternative to searching: the most highly variable genes, most variable first.
             gene_dropdown = pn.widgets.Select(
@@ -238,7 +265,9 @@ class ColorControls:
                                         margin=(0, _RIGHT_EDGE_MARGIN["Gene"] + _SLIDER_INSET, 0, _SLIDER_LEFT))
             pathway_tip = pn.widgets.TooltipIcon(value=" ", visible=False, margin=(12, 0, 0, -2))
             self.channel_widgets[label] = dict(
-                gene=gene_input, gene_dropdown=gene_dropdown, pathway=pathway_select, info=info_pane, hist=hist_pane,
+                gene=gene_input, gene_dropdown=gene_dropdown, pathway=pathway_select, cellcomm=cellcomm_value, cellcomm_browse=cellcomm_select,
+                cellcomm_search=cellcomm_search,
+                info=info_pane, hist=hist_pane,
                 range=range_slider, range_labels=range_labels, pathway_tip=pathway_tip,
                 chosen_range=None,  # (low, high) the user set, else None: automatic
             )
@@ -250,9 +279,10 @@ class ColorControls:
             )
             channel_blocks.append(
                 pn.Column(
-                    pn.Row(channel_label, gene_input, pathway_select, pathway_tip, clear_btn, margin=0,
+                    pn.Row(channel_label, gene_input, pathway_select, cellcomm_search, pathway_tip, clear_btn, margin=0,
                            sizing_mode="stretch_width"),
                     gene_dropdown,
+                    cellcomm_select,
                     hist_pane,
                     range_labels,
                     range_slider,
@@ -285,6 +315,11 @@ class ColorControls:
             w["gene"].param.watch(lambda e, w=w: self._sync_dropdown(w), "value")
             w["gene_dropdown"].param.watch(lambda e, w=w: self._on_dropdown_pick(w, e.new), "value")
             w["pathway"].param.watch(self._fire, "value")
+            w["cellcomm"].param.watch(lambda e, w=w: self._reset_range(w), "value")
+            w["cellcomm"].param.watch(self._fire, "value")
+            w["cellcomm"].param.watch(lambda e, w=w: self._sync_cellcomm_search(w), "value")
+            w["cellcomm_browse"].param.watch(lambda e, w=w: self._on_cellcomm_browse(w, e.new), "value")
+            w["cellcomm_search"].param.watch(lambda e, w=w: self._on_cellcomm_search(w, e.new), "value")
             w["range"].param.watch(lambda e, w=w: self._on_range_pick(w, e.new), "value_throttled")
             w["range"].param.watch(lambda *events, w=w: self._update_range_labels(w), ["value", "start", "end", "visible"])
 
@@ -298,6 +333,257 @@ class ColorControls:
             sizing_mode="stretch_both",
             margin=0,
         )
+
+    # -- Cell-Cell (ligand-receptor) coloring -------------------------------------------
+    def _build_cellcomm_controls(self):
+        """The Cell-Cell mode's shared controls (self.cellcomm_box): how pairs are scored
+        and over which neighbors, and which species' pairs are offered."""
+        self._lr_pairs: list[dict] = []  # the pairs available in the dataset's genes
+        self._lr_species: str | None = None  # the species they're of
+        self._lr_downloading: set[str] = set()
+        # The search boxes' entries -> the channel values they stand for, and back.
+        self._cc_by_label: dict[str, str] = {}
+        self._cc_label_of: dict[str, str] = {}
+        nbhd = cellcomm.Neighborhood()
+        self.cc_method = pn.widgets.Select(
+            name="Score", options=cellcomm.SCORES, value="geo_mean",
+            sizing_mode="stretch_width", margin=(2, 5, 2, _INSET))
+        self.cc_direction = pn.widgets.RadioButtonGroup(
+            options=["Receiving", "Sending"], value="Receiving", button_type="primary", button_style="outline",
+            sizing_mode="stretch_width", margin=(5, 5, 5, _INSET))
+        self.cc_k = pn.widgets.IntInput(name="Neighbors (k)", value=nbhd.k, start=1, end=1000, step=1,
+                                        width=110, margin=(2, 5, 2, _INSET))
+        keep_filled(self.cc_k)
+        # A radius in µm instead of k, offered when the coordinates' scale is known (and then the default).
+        self.cc_nbhd = pn.widgets.RadioButtonGroup(
+            options=list(_NBHD_KINDS), value="k nearest", button_type="primary", button_style="outline",
+            visible=False, sizing_mode="stretch_width", margin=(5, 5, 5, _INSET))
+        self.cc_radius = pn.widgets.FloatInput(name="Radius (µm)", value=_DEFAULT_RADIUS_UM, start=0.1, end=10000,
+                                               step=5, width=110, visible=False, margin=(2, 5, 2, _INSET))
+        keep_filled(self.cc_radius)
+        self.cc_species = pn.widgets.Select(name="Species", options=list(cellcomm.SPECIES), value="Mouse",
+                                            width=110, margin=(2, 5, 2, _INSET))
+        self.cc_self = pn.widgets.Checkbox(name="Include the cell itself", value=nbhd.include_self,
+                                           margin=(8, 5, 2, _INSET))
+        self.cc_own = pn.widgets.IntInput(name="Own side: nearest", value=cellcomm.Settings().own_k, start=1,
+                                          end=200, step=1, width=110, margin=(2, 5, 2, _INSET))
+        keep_filled(self.cc_own)
+        self.cc_status = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 5, 6, _INSET), styles=HINT_STYLE)
+        method_row, _ = with_tooltip(self.cc_method, cellcomm.SCORE_HELP, icon_top=30, sizing_mode="stretch_width")
+        direction_row, _ = with_tooltip(
+            self.cc_direction,
+            "Receiving: a cell's own receptor, against the ligand of its neighbors. Sending: its own "
+            "ligand, against the receptor of its neighbors.", sizing_mode="stretch_width")
+        k_row, _ = with_tooltip(
+            self.cc_k,
+            "How many nearest cells - or, with hexagons drawn, nearest hexagons - make up each one's "
+            "neighborhood. k hexagons cover more tissue than k cells. Each sample's cells only have "
+            "neighbors in the same sample.", icon_top=30)
+        nbhd_row, _ = with_tooltip(
+            self.cc_nbhd,
+            "Which cells (or hexagons) are a cell's neighbors: its k nearest, or every one whose center is "
+            "within a distance in µm - the same reach whatever the density, for cells and hexagons alike.",
+            sizing_mode="stretch_width")
+        radius_row, _ = with_tooltip(
+            self.cc_radius,
+            f"Neighbors are the cells - or, with hexagons drawn, hexagon centers - this near. About "
+            f"{_DEFAULT_RADIUS_UM:g} µm suits secreted signals; a cell diameter or two (10-20 µm) contact-"
+            "dependent ones. One with no neighbors this near scores 0. Each sample's cells only have neighbors "
+            "in the same sample.", icon_top=30)
+        species_row, _ = with_tooltip(
+            self.cc_species,
+            "Which CellChatDB ligand-receptor pairs are offered, guessed from how the dataset's genes are "
+            f"written. Each species' pairs are downloaded the first time they're needed ({lr_db.SOURCE_NOTE}) "
+            "and kept in the cache folder.", icon_top=30)
+        self_row, _ = with_tooltip(
+            self.cc_self, "Counts each cell (or hexagon) among its own neighbors, so a cell expressing both "
+            "the ligand and the receptor scores too (autocrine signaling).")
+        own_row, _ = with_tooltip(
+            self.cc_own,
+            "How many of a cell's nearest cells (or hexagons), itself included, its own receptor - or, "
+            "sending, ligand - is averaged over, subunit by subunit, before a complex's subunits are "
+            "combined. 1: the cell alone, so a complex needs all its subunits detected in that cell - "
+            "sparse in low-count data. Higher values fill that in, at the cost of single-cell detail.",
+            icon_top=30)
+        self.cellcomm_box = pn.Column(
+            method_row, direction_row, nbhd_row, pn.Row(k_row, radius_row, species_row, margin=0),
+            pn.Row(own_row, margin=0), self_row,
+            self.cc_status,
+            visible=False, sizing_mode="stretch_width", margin=0)
+        for widget in (self.cc_method, self.cc_direction, self.cc_k, self.cc_self, self.cc_nbhd, self.cc_radius,
+                       self.cc_own):
+            widget.param.watch(self._on_cc_settings_change, "value")
+        # (Only while Cell-Cell is shown: a pick elsewhere, e.g. a new dataset's guess, waits.)
+        self.cc_species.param.watch(lambda e: self._expr_kind() == "cellcomm" and self._load_lr_pairs(), "value")
+
+    def _expr_kind(self) -> str:
+        """"gene", "pathway" or "cellcomm": what the channels show."""
+        return _EXPR_KINDS[self.expr_mode.value]
+
+    def _cc_by_radius(self) -> bool:
+        """Whether neighborhoods are a radius in µm (only offered with a known scale)."""
+        return self.cc_nbhd.visible and _NBHD_KINDS[self.cc_nbhd.value] == "radius"
+
+    def _cc_settings(self) -> cellcomm.Settings:
+        by_radius = self._cc_by_radius()
+        return cellcomm.Settings(
+            method=self.cc_method.value,
+            direction="sending" if self.cc_direction.value == "Sending" else "receiving",
+            neighborhood=cellcomm.Neighborhood(
+                kind="radius" if by_radius else "knn", k=int(self.cc_k.value),
+                radius_um=float(self.cc_radius.value) if by_radius else None,
+                include_self=bool(self.cc_self.value)),
+            own_k=int(self.cc_own.value))
+
+    def _cc_neighborhood_text(self) -> str:
+        return f"within {self.cc_radius.value:g} µm" if self._cc_by_radius() else f"{self.cc_k.value} neighbors"
+
+    def _sync_cc_neighborhood(self):
+        by_radius = self._cc_by_radius()
+        self.cc_k.visible = not by_radius
+        self.cc_radius.visible = by_radius
+
+    def _on_cc_settings_change(self, event):
+        with pn.io.hold():
+            self.cc_direction.visible = self.cc_method.value != "niche"  # no direction to it
+            self.cc_own.visible = self.cc_method.value != "niche"  # nor an own side
+            self._sync_cc_neighborhood()
+            for w in self.channel_widgets.values():
+                self._reset_range(w)  # another score has its own range
+            if self._expr_kind() == "cellcomm":
+                self._fire()
+
+    def _load_lr_pairs(self):
+        """Offers the pairs of the chosen species found in the dataset's genes - downloading
+        the species' CellChatDB in the background the first time."""
+        dataset = self.get_dataset()
+        species = self.cc_species.value
+        if dataset is None or species == self._lr_species:
+            return
+        if lr_db.is_downloaded(species):
+            self._set_lr_pairs(cellcomm.available_pairs(dataset, lr_db.load(species)), species)
+            return
+        self.cc_status.object = f"Downloading the {species.lower()} ligand–receptor pairs ({lr_db.SOURCE_NOTE})…"
+        if species in self._lr_downloading:
+            return
+        self._lr_downloading.add(species)
+
+        def done(pairs):
+            self._lr_downloading.discard(species)
+            if pairs is None:
+                if self.cc_species.value == species:
+                    self.cc_status.object = (
+                        f"Couldn't download the {species.lower()} ligand–receptor pairs. Check the internet "
+                        "connection, then pick the species again to retry.")
+                return
+            if self.cc_species.value == species:
+                self._load_lr_pairs()
+
+        background.run_later(lambda: lr_db.download(species), done)
+
+    def _set_lr_pairs(self, pairs: list[dict], species: str):
+        """Fills each channel's choices with `pairs`: the dropdown with their pathways (each
+        all its pairs, summed), the search with those and every pair."""
+        dataset = self.get_dataset()
+        if species != self._lr_species and dataset is not None:
+            # Pair names are the same in both species' databases, their genes aren't.
+            dataset.cellcomm_cache.pop("cells", None)
+            dataset.cellcomm_cache.pop("bins", None)
+            self._bin_values_cache = {}
+        self._lr_pairs, self._lr_species = pairs, species
+        options = {_CELLCOMM_PROMPT: ""}
+        by_pathway: dict[str, list[dict]] = {}
+        for pair in pairs:
+            by_pathway.setdefault(pair["pathway"], []).append(pair)
+        for pathway, members in by_pathway.items():
+            options[f"{pathway} ({len(members)} pair{'s' if len(members) > 1 else ''})"] = (
+                cellcomm.PATHWAY_PREFIX + pathway)
+        total = len(lr_db.load(species))
+        self.cc_status.object = (
+            f"{len(pairs)} of {total} {species.lower()} pairs ({len(by_pathway)} pathways) have all their "
+            "genes in this dataset." if pairs else
+            f"None of the {total} {species.lower()} pairs have all their genes in this dataset - "
+            "is the species right?")
+        # Search entries name the pathway with each pair, so typing a pathway lists its pairs
+        # too, and typing a gene lists every pair it's in.
+        self._cc_by_label = {}
+        for pathway, members in by_pathway.items():
+            self._cc_by_label[f"{pathway} pathway (all {len(members)} pairs)"] = cellcomm.PATHWAY_PREFIX + pathway
+            for pair in members:
+                label = f"{cellcomm.pair_label(pair)}  ·  {pathway}"
+                self._cc_by_label[label if label not in self._cc_by_label else f"{label} ({pair['name']})"] = pair["name"]
+        self._cc_label_of = {v: k for k, v in self._cc_by_label.items()}
+        with pn.io.hold():
+            for w in self.channel_widgets.values():
+                if w["cellcomm"].value not in self._cc_label_of:
+                    w["cellcomm"].value = ""
+                w["cellcomm_browse"].options = options
+                w["cellcomm_search"].options = list(self._cc_by_label)
+                self._sync_cellcomm_search(w)
+            if self._expr_kind() == "cellcomm":
+                self._fire()
+
+    def _on_cellcomm_search(self, w: dict, label: str):
+        """A search pick (or a cleared box) sets the channel; the dropdown's watcher recolors."""
+        value = self._cc_by_label.get(label, "") if label else ""
+        if (value or not label) and w["cellcomm"].value != value:
+            w["cellcomm"].value = value
+
+    def _on_cellcomm_browse(self, w: dict, value: str):
+        """A pathway picked in the dropdown sets the channel (its prompt, picked back, doesn't
+        clear it: that's the ✕ button's job)."""
+        if value and w["cellcomm"].value != value:
+            w["cellcomm"].value = value
+
+    def _sync_cellcomm_search(self, w: dict):
+        """Mirrors the channel's pair / pathway in its search box, and a pathway in its
+        dropdown (a single pair isn't in it: the dropdown goes back to its prompt)."""
+        value = w["cellcomm"].value
+        label = self._cc_label_of.get(value, "")
+        if w["cellcomm_search"].value != label:
+            w["cellcomm_search"].value = label
+        browse = value if value in w["cellcomm_browse"].values else ""
+        if w["cellcomm_browse"].value != browse:
+            w["cellcomm_browse"].value = browse
+
+    def _display_name(self, kind: str, name: str) -> str:
+        """A channel's name as shown in tooltips and figures."""
+        if kind != "cellcomm" or not name:
+            return name
+        if name.startswith(cellcomm.PATHWAY_PREFIX):
+            return f"{name[len(cellcomm.PATHWAY_PREFIX):]} pathway"
+        return name
+
+    def channel_names(self) -> list[str]:
+        """Each channel's gene / pathway / pair name ('' if unused), as shown."""
+        kind = self._expr_kind()
+        return [self._display_name(kind, w[kind].value.strip()) for w in self.channel_widgets.values()]
+
+    def _bin_values(self, kind: str, dataset, name: str, values, idx, binning, mask, pathways):
+        """Per-bin values of a channel, whichever the mode: see _bin_channel_values,
+        _bin_pathway_values and cellcomm.bin_scores (which, scoring neighborhoods over
+        every cell, ignores `mask`: the deselected cells are grayed out afterwards)."""
+        if kind == "gene":
+            return self._bin_channel_values(dataset, name, values, idx, binning, mask)
+        if kind == "pathway":
+            return self._bin_pathway_values(dataset, name, values, idx, binning, mask, pathways)
+        return cellcomm.bin_scores(dataset, name, self._lr_pairs, values[2], idx, binning)
+
+    def _show_cellcomm_info(self, w: dict):
+        """Under a Cell-Cell channel: its pairs' genes; in its (?), the pathway's category."""
+        chosen = cellcomm.resolve(w["cellcomm"].value, self._lr_pairs)
+        categories = sorted({p["category"] for p in chosen if p.get("category")})
+        w["pathway_tip"].value = (f"{chosen[0]['pathway']} - {', '.join(categories)}" if chosen and categories
+                                  else " ")
+        w["pathway_tip"].visible = bool(chosen and categories)
+        self._align_to_dropdown(w, True)  # (under the browse dropdown, as under the gene one)
+        lines = [f"{html.escape(cellcomm.pair_label(p))}" for p in chosen]
+        w["info"].object = (
+            f"<details style='font-size:10px;color:#666;margin:0 0 6px 0'>"
+            f"<summary style='cursor:pointer'>Ligand → receptor ({len(chosen)})</summary>"
+            f"<div style='margin-top:4px;font-family:monospace;line-height:1.4;"
+            f"word-break:break-word'>{'<br>'.join(lines)}</div></details>")
+        w["info"].visible = bool(chosen)
 
     def refresh_for_dataset(self):
         dataset = self.get_dataset()
@@ -321,6 +607,17 @@ class ColorControls:
             for w in self.channel_widgets.values():
                 w["pathway"].options = _pathway_options(pathway_names)
             self.refresh_gene_suggestions()
+            # A new dataset: its own genes decide which pairs are offered, and its gene
+            # names which species is guessed.
+            self._lr_species = None
+            self.cc_species.value = cellcomm.guess_species(dataset.adata.var_names)
+            # Neighborhoods by a radius in µm when the coordinates' scale is known.
+            known = getattr(dataset, "um_per_unit", None) is not None
+            self.cc_nbhd.visible = known
+            self.cc_nbhd.value = "Radius (µm)" if known else "k nearest"
+            self._sync_cc_neighborhood()
+            if self._expr_kind() == "cellcomm":
+                self._load_lr_pairs()
 
     def refresh_gene_suggestions(self):
         """Re-fills each channel's gene search options and dropdown (continuous fields,
@@ -444,14 +741,20 @@ class ColorControls:
 
     def _on_expr_mode_change(self, event):
         with pn.io.hold():
-            is_gene = event.new == "Gene"
+            kind = _EXPR_KINDS[event.new]
+            is_gene = kind == "gene"
             for w in self.channel_widgets.values():
                 w["gene"].visible = is_gene
                 w["gene_dropdown"].visible = is_gene
-                w["pathway"].visible = not is_gene
+                w["pathway"].visible = kind == "pathway"
+                w["cellcomm_browse"].visible = kind == "cellcomm"
+                w["cellcomm_search"].visible = kind == "cellcomm"
+            self.cellcomm_box.visible = kind == "cellcomm"
+            if kind == "cellcomm":
+                self._load_lr_pairs()
             for w in self.channel_widgets.values():
-                w["pathway_tip"].visible = not is_gene and bool(w["pathway"].value)
-                self._align_to_dropdown(w, is_gene)
+                w["pathway_tip"].visible = kind == "pathway" and bool(w["pathway"].value)
+                self._align_to_dropdown(w, kind != "pathway")
             self._fire()
 
     def _on_dropdown_pick(self, w: dict, gene: str):
@@ -539,6 +842,7 @@ class ColorControls:
             w = self.channel_widgets[label]
             w["gene"].value = ""
             w["pathway"].value = ""
+            w["cellcomm"].value = ""
 
     def _on_field_change(self, event):
         with pn.io.hold():
@@ -784,7 +1088,7 @@ class ColorControls:
         return len(self._multi.options) if self._multi is not None else len(self._value_checkboxes)
 
     def in_gene_view(self) -> bool:
-        return self.mode.value == "Gene & Pathway" and self.expr_mode.value == "Gene"
+        return self.mode.value == EXPRESSION_MODE and self.expr_mode.value == "Gene"
 
     def set_genes(self, genes: list[str]):
         """Puts `genes` in the red, green and blue channels (in that order), recoloring once.
@@ -800,8 +1104,32 @@ class ColorControls:
     def _fire(self, *events):
         if self._hold_fire:
             return
+        pending = self._cellcomm_pending()
+        doc = pn.state.curdoc
+        if pending and self.busy is not None and doc is not None and doc.session_context is not None:
+            # Scoring neighborhoods can take a while: the overlay goes up first, then the
+            # recolor computes them (on the event loop, like any recolor).
+            async def recolor_busy():
+                async with self.busy.show("Scoring ligand–receptor neighborhoods...",
+                                          f"{', '.join(pending)} · {self._cc_neighborhood_text()}"):
+                    with pn.io.hold():
+                        self.on_change()
+
+            doc.add_next_tick_callback(recolor_busy)
+            return
         with pn.io.hold():
             self.on_change()
+
+    def _cellcomm_pending(self) -> list[str]:
+        """The Cell-Cell channels (as shown) whose scores aren't computed yet - roughly, for
+        hexagons: any sample's hexagons of the same settings count as computed."""
+        dataset = self.get_dataset()
+        if dataset is None or self.mode.value == "Field" or self._expr_kind() != "cellcomm":
+            return []
+        settings, binned = self._cc_settings(), self.get_hex_width() is not None
+        return [self._display_name("cellcomm", w["cellcomm"].value) for w in self.channel_widgets.values()
+                if w["cellcomm"].value
+                and not cellcomm.is_cached(dataset, w["cellcomm"].value, settings, binned)]
 
     def compute_colors(self, idx: np.ndarray | None = None, binning=None, histograms: bool = True) -> np.ndarray:
         """Packed colors (see colors.pack_rgb) for every cell, or just the cells `idx`
@@ -875,12 +1203,14 @@ class ColorControls:
         return colors_mod.field_fill_colors(spec, active, binning.majority(codes))
 
     def _expression(self, dataset, idx, binning) -> dict:
-        """The Gene & Pathway channels as drawn - what both the colors and the tooltip are
+        """The Gene & pathway & LR channels as drawn - what both the colors and the tooltip are
         made from, so one recolor computes them once. Per channel label: `names` (gene /
         pathway, '' if unused), `raw` (per-cell values, or a pathway's genes when hexagons
         are scored themselves; None if unused / unknown), `bipolar` and `drawn` (one value
         per drawn cell or bin; for bins, only over `cell_mask`'s cells, as colored)."""
-        is_gene = self.expr_mode.value == "Gene"
+        kind = self._expr_kind()
+        is_gene = kind == "gene"
+        settings = self._cc_settings() if kind == "cellcomm" else None
         # Categories deselected under Field stay gray here too, so an expression pattern
         # can be narrowed down to specific cell groups.
         mask = self.category_filter_mask()
@@ -893,27 +1223,32 @@ class ColorControls:
                 values = self._channel_values(dataset, name) if name else None
                 # Principal components are centered on 0: + and - get opposite colors.
                 bipolar[label] = self._field_column(dataset, name) in dataset.signed_fields
-            else:
+            elif kind == "pathway":
                 name = w["pathway"].value
                 values = self._pathway_values(dataset, name, pathways, binning) if name else None
                 bipolar[label] = True
+            else:
+                # Hexagons are scored on their own neighborhoods (cellcomm.bin_scores), so
+                # their "values" are what they're scored with; cells get their scores.
+                name = w["cellcomm"].value
+                values = None if not name else (("cellcomm", name, settings) if binning is not None else
+                                                cellcomm.cell_scores(dataset, name, self._lr_pairs, settings))
+                bipolar[label] = settings.bipolar
             names[label], raw[label] = name, values
             if values is None:
                 drawn[label] = None
             elif binning is not None:
-                drawn[label] = (
-                    self._bin_channel_values(dataset, name, values, idx, binning, cell_mask) if is_gene
-                    else self._bin_pathway_values(dataset, name, values, idx, binning, cell_mask, pathways))
+                drawn[label] = self._bin_values(kind, dataset, name, values, idx, binning, cell_mask, pathways)
             else:
                 drawn[label] = values if idx is None else values[idx]
-        return {"is_gene": is_gene, "names": names, "raw": raw, "bipolar": bipolar, "drawn": drawn,
+        return {"kind": kind, "is_gene": is_gene, "names": names, "raw": raw, "bipolar": bipolar, "drawn": drawn,
                 "mask": mask, "cell_mask": cell_mask, "pathways": pathways}
 
     def _expression_colors(self, dataset, idx, binning, ex: dict, histograms: bool) -> np.ndarray:
         n = self._n_drawn(dataset, idx, binning)
         mask, cell_mask = ex["mask"], ex["cell_mask"]
         self._update_filter_note()
-        self._update_pathway_info(ex["pathways"], ex["is_gene"])
+        self._update_pathway_info(ex["pathways"], ex["kind"])
         channels = {label: (ex["drawn"][label], ex["bipolar"][label]) for label in self.channel_widgets}
         if binning is not None:
             # Bins without any cell of a selected category have no mean (NaN).
@@ -926,7 +1261,7 @@ class ColorControls:
                 channels = {label: (None if values is None else np.where(kept, values, np.nan), bipolar)
                             for label, (values, bipolar) in channels.items()}
             if histograms:
-                self._update_bin_histograms(ex["raw"], channels, ex["names"], ex["is_gene"], binning, mask)
+                self._update_bin_histograms(ex["raw"], channels, ex["names"], ex["kind"], binning, mask)
         else:
             if histograms:
                 self._update_histograms(ex["raw"], mask)
@@ -950,7 +1285,7 @@ class ColorControls:
         """(hover columns to put in the plot's data source, meta for the tooltip's JS) -
         one value per drawn point: every cell, the cells `idx`, or `binning`'s bins.
         Only the columns the current mode uses are returned. See viewer/hover.py.
-        In Gene & Pathway mode the meta's "top" is None: the most expressed genes are
+        In Gene & pathway & LR mode the meta's "top" is None: the most expressed genes are
         slow to compute, so the caller fills them in (hover.top_gene_columns)."""
         dataset = self.get_dataset()
         if dataset is None:
@@ -1005,7 +1340,7 @@ class ColorControls:
             if not binned and ex["cell_mask"] is not None:
                 values = np.where(ex["cell_mask"], values, np.nan)
             cols[f"hv_{label.lower()}"] = np.asarray(values, dtype=np.float32)
-            channels.append([label, ex["names"][label]])
+            channels.append([label, self._display_name(ex["kind"], ex["names"][label])])
         return cols, {"kind": "channels" if channels else "none", "channels": channels, "binned": binned,
                       "top": None}
 
@@ -1077,7 +1412,7 @@ class ColorControls:
             else:
                 self._show_histogram(label, local_values, values, "distribution across all cells")
 
-    def _update_bin_histograms(self, channel_values, bin_channels, names, is_gene, binning, mask=None):
+    def _update_bin_histograms(self, channel_values, bin_channels, names, kind, binning, mask=None):
         """Histograms of the hexagons' values, as colored: this sample's drawn bins over
         every sample's bins of the same width (each made like the drawn ones). Other
         samples' bins not made yet are made in the background (the first time a gene is
@@ -1110,7 +1445,7 @@ class ColorControls:
                 continue
             keys = []
             for sid in others:
-                key = (is_gene, names[label], width, sid, mask_key, dataset.hex_filter)
+                key = (kind, names[label], width, sid, mask_key, dataset.hex_filter)
                 cached = self._bin_values_cache.get(key)
                 # Stale after e.g. a recomputed pathway score, or an edited pathway's genes.
                 if cached is None or not (cached[0] is values or isinstance(values, tuple) and cached[0] == values):
@@ -1137,8 +1472,7 @@ class ColorControls:
                 idx = dataset.sample_indices(sid)
                 b = dataset.hex_binning(sid, width)
                 cell_mask = None if mask is None else mask[idx]
-                result = (self._bin_channel_values(dataset, name, values, idx, b, cell_mask) if is_gene
-                          else self._bin_pathway_values(dataset, name, values, idx, b, cell_mask, pathways))
+                result = self._bin_values(kind, dataset, name, values, idx, b, cell_mask, pathways)
                 results[key] = (values, np.where(dataset.kept_bins(idx, b), result, np.nan))
             return results
 
@@ -1178,10 +1512,13 @@ class ColorControls:
         )
         hist_pane.visible = True
 
-    def _update_pathway_info(self, pathways, is_gene: bool):
+    def _update_pathway_info(self, pathways, kind: str):
+        is_gene = kind == "gene"
         for label, w in self.channel_widgets.items():
             pname = w["pathway"].value
-            if not is_gene and pname:
+            if kind == "cellcomm" and w["cellcomm"].value:
+                self._show_cellcomm_info(w)
+            elif kind == "pathway" and pname:
                 info = pathways.get(pname, {})
                 genes = [html.escape(str(g)) for g in info.get("genes", [])]
                 about = " - ".join(str(info.get(k, "")).strip() for k in ("source", "description")
@@ -1200,4 +1537,4 @@ class ColorControls:
                 w["info"].object = ""
                 w["info"].visible = False
                 w["pathway_tip"].visible = False
-                self._align_to_dropdown(w, is_gene)
+                self._align_to_dropdown(w, kind != "pathway")

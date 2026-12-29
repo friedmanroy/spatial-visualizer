@@ -27,6 +27,7 @@ from matplotlib.collections import PolyCollection
 from matplotlib.colors import ListedColormap, Normalize
 from matplotlib.figure import Figure
 from matplotlib.patches import Patch
+from matplotlib.transforms import blended_transform_factory, offset_copy
 
 #: the map's shorter side (inches); legends etc. are added outside it
 FIGURE_SHORT_SIDE = 5.0
@@ -35,7 +36,7 @@ FONT_SIZE = 18
 DPI = 300
 #: file formats offered (label -> (matplotlib format, extension))
 FORMATS = {"PNG": ("png", ".png"), "PDF": ("pdf", ".pdf"), "JPEG": ("jpeg", ".jpg")}
-#: channel name colors above a Gene & Pathway figure (as the viewer's channel labels)
+#: channel name colors above a Gene & pathway & LR figure (as the viewer's channel labels)
 CHANNEL_COLORS = {"R": "#ff4444", "G": "#44cc44", "B": "#4488ff"}
 #: region outline width, and the contrasting line drawn just under it (points)
 REGION_LINE_WIDTH = 2.0
@@ -65,15 +66,17 @@ class FigureSpec:
     box: tuple[float, float, float, float]  # x0, x1, y0, y1 in view (obsm['spatial'] units)
     layers: list[Layer]
     alpha: float = 1.0  # cell opacity
-    expression: bool = False  # Gene & Pathway view: black background, channel names on top
+    expression: bool = False  # Gene & pathway & LR view: black background, channel names on top
     channels: dict[str, str] = field(default_factory=dict)  # "R"/"G"/"B" -> gene / pathway name
     legend: list[tuple[str, str]] = field(default_factory=list)  # (category, color) of a categorical field
     colorbar: tuple[str, list[str], tuple[float, float]] | None = None  # (field, palette colors, (low, high))
     regions: list[tuple[str, str, list]] = field(default_factory=list)  # (name, color, [(xs, ys), ...])
     image: tuple[np.ndarray, float, float, float, float] | None = None  # (RGBA uint8, x, y, dw, dh)
     y_down: bool = True  # the y axis points down (spatial coordinates); False: up (embeddings)
-    #: the Gene & Pathway view on black, as the Spatial tab shows it; False: always on white
+    #: the Gene & pathway & LR view on black, as the Spatial tab shows it; False: always on white
     dark_expression: bool = True
+    #: µm per unit of the coordinates, for a scale bar under the map; None: no scale bar
+    um_per_unit: float | None = None
 
 
 def unpack_colors(packed: np.ndarray) -> np.ndarray:
@@ -204,6 +207,38 @@ def _label_offsets(ax, labels: list[tuple[float, float, str]]) -> list[float]:
     return offsets
 
 
+#: the scale bar is about this fraction of the map's width, rounded down to 1, 2 or 5 x 10^k µm
+SCALE_BAR_FRACTION = 0.2
+
+
+def scale_bar_length(view_um: float) -> float:
+    """A round length (µm) of about SCALE_BAR_FRACTION of `view_um`: 1, 2 or 5 x 10^k."""
+    target = SCALE_BAR_FRACTION * view_um
+    if not target > 0:
+        return 0.0
+    power = 10.0 ** np.floor(np.log10(target))
+    return max(m * power for m in (1, 2, 5) if m * power <= target)
+
+
+def scale_bar_label(length_um: float) -> str:
+    return f"{length_um / 1000:g} mm" if length_um >= 1000 else f"{length_um:g} µm"
+
+
+def _draw_scale_bar(ax, x0: float, width_units: float, um_per_unit: float, color: str):
+    """A scale bar under the map's bottom-left corner - outside the map, so it covers
+    nothing - its length in data units (x) and its offset below the map in points (y)."""
+    length = scale_bar_length(width_units * um_per_unit)
+    if not length:
+        return
+    below = blended_transform_factory(ax.transData, ax.transAxes)  # x: data, y: the map's bottom = 0
+    bar = offset_copy(below, fig=ax.figure, y=-9, units="points")
+    text = offset_copy(below, fig=ax.figure, y=-15, units="points")
+    ax.plot([x0, x0 + length / um_per_unit], [0, 0], transform=bar, color=color, linewidth=3,
+            solid_capstyle="butt", clip_on=False, zorder=6)
+    ax.text(x0, 0, scale_bar_label(length), transform=text, ha="left", va="top", color=color,
+            fontsize=FONT_SIZE * 0.8, clip_on=False)
+
+
 def render(spec: FigureSpec, path: str, fmt: str):
     """Draws `spec` and saves it to `path` as `fmt` ("png", "pdf" or "jpeg")."""
     fig, background, _ = _draw(spec)
@@ -254,6 +289,8 @@ def _draw(spec: FigureSpec, crop: bool = True):
         ax.set_yticks([])
         for spine in ax.spines.values():
             spine.set_visible(False)
+        if spec.um_per_unit:
+            _draw_scale_bar(ax, x0, w, spec.um_per_unit, text_color)
 
         if spec.expression:
             for label, (x, ha) in {"R": (0.0, "left"), "G": (0.5, "center"), "B": (1.0, "right")}.items():

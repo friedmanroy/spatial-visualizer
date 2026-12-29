@@ -78,6 +78,19 @@ class ColorCache:
         self.data["sample_column"] = column
         self._save()
 
+    def get_scale(self, spatial_key: str | None) -> tuple[bool, float | None]:
+        """(whether a scale was chosen for the coordinates in obsm[`spatial_key`], the µm per
+        unit chosen - None for unknown)."""
+        saved = self.data.get("scale")
+        if isinstance(saved, dict) and saved.get("key") == spatial_key:
+            value = saved.get("um_per_unit")
+            return True, float(value) if isinstance(value, (int, float)) and value > 0 else None
+        return False, None
+
+    def set_scale(self, spatial_key: str | None, um_per_unit: float | None):
+        self.data["scale"] = {"key": spatial_key, "um_per_unit": um_per_unit}
+        self._save()
+
     def get_regions(self) -> list[dict]:
         """Regions drawn on the Spatial tab (see regions.Region.to_json), oldest first."""
         return self.data.get("regions", [])
