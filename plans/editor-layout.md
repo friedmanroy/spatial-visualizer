@@ -124,6 +124,18 @@ for example in `collapsible.py`, `de_dialog.py`, `error_dialog.py`, `color_contr
 
 ## Phase 1: the shell
 
+**Done.** What was built differs from the design below in these ways:
+- The frame is nested Panel rows and columns, not a CSS grid. It sized well enough in testing.
+- `spatial_page.py` isn't split yet. It hands the frame its pieces (a `SimpleNamespace`), and
+  the split into `canvas.py` moves to phase 1b, which rewrites the canvas for two views anyway.
+- Preprocessing has no log1p or normalization items: both are chosen on the load page and change
+  the data in place, so changing them means reloading. Hexagon size opens the Display panel.
+- Leiden clustering and Cell typing open one dialog, since cell types are suggested for Leiden's
+  clusters as they're found.
+- Help → Keyboard shortcuts comes with phase 6. The theme button sits at the right of the menu bar.
+- Pathways, Cell types, Align image and Single cell open as full pages with a way back, until
+  phases 2 and 1b replace them.
+
 **New module `viewer/shell.py`** builds the frame: a CSS grid of menu bar, options bar, tool
 column, canvas, right panels and status bar. It's laid out with CSS grid rather than nested
 `pn.Row` / `pn.Column` stretching, so the canvas takes what's left without Panel recomputing

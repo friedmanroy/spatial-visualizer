@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import html
 import os
+from types import SimpleNamespace
 
 import numpy as np
 import panel as pn
@@ -308,16 +309,17 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         options=([ALL_SAMPLES] if n_samples > 1 else []) + list(dataset.sample_ids), value=initial_sample,
         sizing_mode="stretch_width", margin=(5, 2, 5, 2),
     )
+    # Which sample of how many, next to the picker (rather than as its title, which would
+    # change its height).
+    sample_position = pn.pane.HTML(_sample_position(initial_sample, dataset.sample_ids), margin=(10, 4, 0, 4),
+                                   styles={"font-size": "12px", "color": themes.var("text-muted"),
+                                           "white-space": "nowrap"})
     prev_btn = pn.widgets.Button(name="◀", width=36, margin=(23, 0, 5, 5), description="Previous sample / FOV")
     next_btn = pn.widgets.Button(name="▶", width=36, margin=(23, 5, 5, 0), description="Next sample / FOV")
     show_all_btn = pn.widgets.Button(
         name=SHOW_ALL, sizing_mode="stretch_width", margin=(0, 2, 5, 5),
         description="Puts every sample in view together, side by side, each named above it",
         visible=n_samples > 1,
-    )
-    add_btn = pn.widgets.Button(
-        name="Add samples…", sizing_mode="stretch_width", margin=(0, 5, 5, 2),
-        description="Adds the samples of another file, read and analysed like the loaded ones",
     )
     # Picking a file to add samples from, under the buttons while open.
     add_path, add_browse, _ = build_path_picker("File to add (.h5ad or .rds)", busy=state.busy,
@@ -335,11 +337,9 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     add_path.param.watch(lambda e: setattr(add_name, "placeholder", add_samples.default_sample_name(e.new)
                                            if e.new.strip() else "the file's name"), "value")
     add_panel = pn.Column(add_picker, add_name, pn.Row(add_go, add_cancel, margin=0), add_status,
-                          sizing_mode="stretch_width", visible=False, margin=(0, 0, 6, 0))
-    rename_btn = pn.widgets.Button(
-        name="Rename…", sizing_mode="stretch_width", margin=(0, 2, 5, 2),
-        description="Gives the samples / FOVs new names",
-    )
+                          sizing_mode="stretch_width", margin=(0, 0, 6, 0))
+    # Set by the frame (shell.py), which shows these panels in dialogs: closes one by name.
+    hooks = {"close": lambda name: None}
     # One name box per sample, under the buttons while open.
     rename_inputs = pn.Column(sizing_mode="stretch_width", margin=0, styles={"max-height": "320px", "overflow-y": "auto"})
     rename_go = pn.widgets.Button(name="Save names", button_type="primary", width=110, margin=(5, 5, 5, 10))
@@ -349,13 +349,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
                     + (f" ({dataset.sample_col})" if dataset.sample_col else "")
                     + ", drawn regions and image alignments. The viewer's tabs are then rebuilt.")
     rename_panel = pn.Column(rename_inputs, pn.Row(rename_go, rename_cancel, margin=0), rename_status,
-                             sizing_mode="stretch_width", visible=False, margin=(0, 0, 6, 0))
-    # Navigating samples only when the file was split into them.
-    sample_nav = pn.Column(
-        pn.Row(prev_btn, sample_select, next_btn, sizing_mode="stretch_width", visible=n_samples > 1, margin=0),
-        pn.Row(show_all_btn, rename_btn, add_btn, sizing_mode="stretch_width", margin=0),
-        add_panel, rename_panel, sizing_mode="stretch_width", margin=0,
-    )
+                             sizing_mode="stretch_width", margin=(0, 0, 6, 0))
     # The sample last shown on its own - what the per-sample panels describe meanwhile.
     last_single = {"sample": initial_sample}
 
@@ -828,7 +822,6 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     def leiden_factor() -> float:
         return hexbin.width_factor(leiden_width.value, edge_spacing)
 
-    hex_filter_box = pn.Column(state.hex_filter.layout, sizing_mode="stretch_width", margin=0, visible=hexes)
     # Before any other watcher: an emptied number box gets its last value back.
     keep_filled(bin_width, view_max, leiden_resolution, leiden_width)
 
@@ -958,21 +951,20 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     state.run_celltyping = run_cell_typing  # for the Cell types tab's own re-run button
 
     leiden_btn.on_click(on_run_leiden)
-    leiden_card = Collapsible(
-        leiden_width, hex_filter_box, state.gene_filter.layout, typing.layout,
-        pn.Row(leiden_resolution, leiden_btn, sizing_mode="stretch_width"),
-        leiden_status, rerun_row, typing_results,
-        title="Leiden clustering & cell types", collapsed=True,
-    )
+    # Shown in the Tools menu's Leiden dialog and the Analysis menu's Cell typing dialog. The
+    # gene filter Leiden uses is set under Preprocessing, the hexagon filter in its own panel.
+    leiden_items = [leiden_width, pn.Row(leiden_resolution, leiden_btn, sizing_mode="stretch_width"),
+                    leiden_status]
+    typing_items = [typing.layout, rerun_row, typing_results]
 
-    async def on_leiden_card_toggle(event):
-        if not event.new and typing.enabled.value:  # just expanded
+    async def prepare_typing():
+        """Opening the cell typing dialog: downloads PanglaoDB (first time only), so the
+        tissue list is filled in."""
+        if typing.enabled.value:
             try:
                 await typing.ensure_markers()
             except Exception as exc:
                 typing_results.object = f"<b>Cell typing unavailable:</b> {html.escape(str(exc))}"
-
-    leiden_card.param.watch(on_leiden_card_toggle, "collapsed")
     display_card = Collapsible(
         bin_row, bin_width, bin_width_note, detail_toggle, view_max, marker_shape, marker_scale, cell_opacity,
         hide_zero, hide_zero_hint, bg_select, bg_orientation,
@@ -1046,7 +1038,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     fig.on_change("inner_height", on_plot_resize)
 
     async def on_sample_change(event):
-        sample_select.name = _sample_label(event.new, dataset.sample_ids)
+        sample_position.object = _sample_position(event.new, dataset.sample_ids)
         if event.new == ALL_SAMPLES:
             refit_grid()
         if event.new != ALL_SAMPLES:
@@ -1093,28 +1085,22 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
 
     show_all_btn.on_click(on_show_all)
 
-    def on_add_toggle(event):
-        add_panel.visible = not add_panel.visible
-        rename_panel.visible = False
+    def open_add():
         add_status.object = ""
 
-    def on_rename_toggle(event):
-        opening = not rename_panel.visible
-        if opening:
-            rename_inputs[:] = [
-                pn.widgets.TextInput(name=f"Sample {i + 1}" if sid != "all cells" else "The sample", value=sid,
-                                     sizing_mode="stretch_width", margin=(2, 10),
-                                     description=rename_about if i == 0 else None)
-                for i, sid in enumerate(dataset.sample_ids)
-            ]
-        rename_panel.visible = opening
-        add_panel.visible = False
+    def open_rename():
+        rename_inputs[:] = [
+            pn.widgets.TextInput(name=f"Sample {i + 1}" if sid != "all cells" else "The sample", value=sid,
+                                 sizing_mode="stretch_width", margin=(2, 10),
+                                 description=rename_about if i == 0 else None)
+            for i, sid in enumerate(dataset.sample_ids)
+        ]
         rename_status.object = ""
 
     async def on_rename(event):
         names = {sid: w.value for sid, w in zip(dataset.sample_ids, rename_inputs)}
         if all(new.strip() == sid for sid, new in names.items()):
-            on_rename_toggle(event)
+            hooks["close"]("rename")
             return
         shown = single_sample()
         error = sample_names.rename(state, names)
@@ -1153,11 +1139,9 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
             print_exception()
             add_status.object = f"<b>Couldn't add the samples:</b> {html.escape(str(exc))}"
 
-    add_btn.on_click(on_add_toggle)
-    add_cancel.on_click(on_add_toggle)
+    add_cancel.on_click(lambda e: hooks["close"]("add"))
     add_go.on_click(on_add)
-    rename_btn.on_click(on_rename_toggle)
-    rename_cancel.on_click(on_rename_toggle)
+    rename_cancel.on_click(lambda e: hooks["close"]("rename"))
     rename_go.on_click(on_rename)
 
     sample_select.param.watch(on_sample_change, "value")
@@ -1226,17 +1210,6 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     # spare height; set-once settings sit in collapsed panels at the bottom. When opened
     # panels don't fit, the coloring keeps a usable height and the sidebar scrolls.
     controls.layout.min_height = _MIN_COLORING_HEIGHT
-    sidebar = pn.Column(
-        sample_nav,
-        controls.layout,
-        regions_panel.card,
-        group_de.card,
-        display_card,
-        leiden_card,
-        width=380,
-        sizing_mode="stretch_height",
-        scroll=True,
-    )
     # -- saving the view as a figure (figure_export) -----------------------------------
     def figure_spec() -> figure_export.FigureSpec | None:
         """What the canvas shows right now: the markers in view (bins and zoomed-in
@@ -1313,15 +1286,25 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
                                controls.field_select.value, current)
 
     export_html_button.on_click(on_export_html)
-    header_row = pn.Row(plot_header, save_controls, save_h5ad_button, export_html_button,
-                        sizing_mode="stretch_width", margin=0)
-    plot_area = pn.Column(header_row, save_figure_status, save_h5ad_status, bokeh_pane,
-                          sizing_mode="stretch_both", margin=0)
-    return pn.Row(sidebar, plot_area, sizing_mode="stretch_both")
+    # The pieces, for the editor frame (shell.py) to place.
+    return SimpleNamespace(
+        dataset=dataset, fig=fig, bokeh_pane=bokeh_pane, plot_header=plot_header, view_box=view_box,
+        fit_view=fit_view, hooks=hooks,
+        prev_btn=prev_btn, sample_select=sample_select, sample_position=sample_position, next_btn=next_btn,
+        show_all_btn=show_all_btn,
+        add_panel=add_panel, open_add=open_add, rename_panel=rename_panel, open_rename=open_rename,
+        n_samples=n_samples, hexes=hexes, controls=controls,
+        color_by=controls.layout, regions_card=regions_panel.card, region_de=regions_panel.de_layout,
+        group_de_card=group_de.card, display_card=display_card, hex_filter=state.hex_filter.layout,
+        leiden_items=leiden_items, typing_items=typing_items, prepare_typing=prepare_typing,
+        save_controls=save_controls, save_figure_status=save_figure_status,
+        save_h5ad_button=save_h5ad_button, save_h5ad_status=save_h5ad_status,
+        export_html_button=export_html_button,
+    )
 
 
 #: the button next to the sample picker, while one sample is shown / all of them are
-SHOW_ALL, SHOW_ONE = "Show all samples", "Show one sample"
+SHOW_ALL, SHOW_ONE = "All samples", "One sample"
 #: Fits the sample names (label_source) in the band above each sample: at most 16 px tall,
 #: no taller than 70% of the band and no wider than the sample's column (guessing a
 #: character is 0.6 em wide) - hidden when that's under 5 px.
@@ -1398,6 +1381,12 @@ def _grow(box, d: float):
 
 def _box_contains(outer, inner) -> bool:
     return outer[0] <= inner[0] and inner[1] <= outer[1] and outer[2] <= inner[2] and inner[3] <= outer[3]
+
+
+def _sample_position(sample: str, sample_ids: list[str]) -> str:
+    if sample == ALL_SAMPLES:
+        return f"all {len(sample_ids)}"
+    return f"{sample_ids.index(sample) + 1} of {len(sample_ids)}"
 
 
 def _sample_label(sample: str, sample_ids: list[str]) -> str:

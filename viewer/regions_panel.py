@@ -205,7 +205,7 @@ class RegionsPanel:
         self.last_btn.on_click(lambda e: state.de_dialog.open())
         self.de_status = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 5), styles=HINT_STYLE)
         de_heading = pn.Row(
-            pn.pane.HTML("<b>Differential expression</b>", margin=(10, 5, 0, 5), styles={"font-size": "13px"}),
+            pn.pane.HTML("<b>Between regions</b>", margin=(10, 5, 0, 5), styles={"font-size": "13px"}),
             pn.widgets.TooltipIcon(value=(
                 f"Ranks the genes that differ between the compared regions - cell by cell, or, while the "
                 f"plot bins cells into hexagons, hexagon by hexagon (scanpy's rank_genes_groups on the "
@@ -224,10 +224,13 @@ class RegionsPanel:
             self.only_regions, self.show_outlines,
             pn.Row(self.save_btn, self.clear_btn, sizing_mode="stretch_width", margin=0),
             self.status,
+            title="Regions", collapsed=not self.regions.items,
+        )
+        # Comparing regions: shown by the Analysis menu's Differential expression dialog.
+        self.de_layout = pn.Column(
             de_heading,
             self.comparison, self.region_a, self.region_b, self.method, self.de_unit, self.de_btn, self.last_btn,
-            self.de_status,
-            title="Regions & differential expression", collapsed=not self.regions.items,
+            self.de_status, sizing_mode="stretch_width", margin=0,
         )
         self.update_hex_width()
         self.refresh()

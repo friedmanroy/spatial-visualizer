@@ -46,6 +46,8 @@ EXPRESSION_MODE = "Gene & pathway & LR"
 _NBHD_KINDS = {"k nearest": "knn", "Radius (µm)": "radius"}
 _DEFAULT_RADIUS_UM = 100.0
 _EXPR_KINDS = {"Gene": "gene", "Pathway": "pathway", "Cell-Cell": "cellcomm"}
+#: the four coloring choices shown, each with the expr_mode it stands for (Field: none)
+_KINDS = {"Field": None, "Gene": "Gene", "Pathway": "Pathway", "LR": "Cell-Cell"}
 #: how many of the most highly variable genes the gene dropdown offers
 _N_DROPDOWN_GENES = 200
 _DROPDOWN_PROMPT = f"or pick a continuous field / top-{_N_DROPDOWN_GENES} variable gene"
@@ -137,6 +139,13 @@ class ColorControls:
             options=["Field", EXPRESSION_MODE], value="Field", button_type="primary",
             button_style="outline", sizing_mode="stretch_width", margin=(5, 5, 5, _INSET),
         )
+        # What's shown: the one choice the user sees. `mode` and `expr_mode` above are kept
+        # (hidden) as the state the rest of the code reads, and follow it.
+        self._kind_setting = False
+        self.kind = pn.widgets.RadioButtonGroup(
+            options=list(_KINDS), value="Field", button_type="primary",
+            button_style="outline", sizing_mode="stretch_width", margin=(5, 5, 5, _INSET),
+        )
         self.field_select = pn.widgets.Select(
             name="Field", options=[], sizing_mode="stretch_width", margin=(5, 5, 0, _INSET),
         )
@@ -206,7 +215,7 @@ class ColorControls:
 
         self.expr_mode = pn.widgets.RadioButtonGroup(
             options=list(_EXPR_KINDS), value="Gene", button_type="primary", button_style="outline",
-            sizing_mode="stretch_width", margin=(5, 5, 5, _INSET),
+            sizing_mode="stretch_width", margin=(5, 5, 5, _INSET), visible=False,  # (follows `kind`)
         )
         self._build_cellcomm_controls()
         self.filter_note = pn.pane.HTML(
@@ -300,6 +309,9 @@ class ColorControls:
         self.field_select.param.watch(self._on_field_change, "value")
         self.mode.param.watch(self._on_mode_change, "value")
         self.expr_mode.param.watch(self._on_expr_mode_change, "value")
+        self.kind.param.watch(self._on_kind_change, "value")
+        self.mode.param.watch(self._sync_kind, "value")
+        self.expr_mode.param.watch(self._sync_kind, "value")
         self.palette_select.param.watch(self._on_palette_change, "value")
         self.palette_reverse.param.watch(self._on_palette_change, "value")
         self.field_range.param.watch(self._on_field_range_pick, "value_throttled")
@@ -326,7 +338,7 @@ class ColorControls:
 
         self.layout = pn.Column(
             section_label("Color cells by"),
-            self.mode,
+            self.kind,
             self.field_select,
             self.field_header,
             self.value_picker_box,
@@ -739,6 +751,37 @@ class ColorControls:
             self.value_picker_box.visible = field_mode
             self.gene_pathway_section.visible = not field_mode
             self._fire()
+
+    def _on_kind_change(self, event):
+        """The four-way choice: sets `expr_mode` then `mode`, recoloring once."""
+        self._kind_setting = True  # (so _sync_kind doesn't answer the half-way state)
+        try:
+            if event.new == "Field":
+                self.mode.value = "Field"
+                return
+            expr = _KINDS[event.new]
+            with pn.io.hold():
+                if self.mode.value == "Field":  # both change: recolor only after the second
+                    self._hold_fire = True
+                    try:
+                        self.expr_mode.value = expr
+                    finally:
+                        self._hold_fire = False
+                    self.mode.value = EXPRESSION_MODE
+                else:
+                    self.expr_mode.value = expr
+        finally:
+            self._kind_setting = False
+
+    def _sync_kind(self, *events):
+        """`mode` / `expr_mode` set by code (e.g. coloring by a region's top genes): the
+        four-way choice shows it."""
+        if self._kind_setting:
+            return
+        kind = "Field" if self.mode.value == "Field" else next(
+            k for k, v in _KINDS.items() if v == self.expr_mode.value)
+        if self.kind.value != kind:
+            self.kind.value = kind
 
     def _on_expr_mode_change(self, event):
         with pn.io.hold():

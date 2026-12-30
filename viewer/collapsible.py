@@ -43,6 +43,19 @@ class Collapsible(pn.viewable.Viewer):
             styles={"border": "1px solid var(--sv-border)", "border-radius": "4px"},
         )
 
+    def set_title(self, title: str):
+        self.title = title
+        self._header.name = self._label()
+
+    @property
+    def shown(self) -> bool:
+        """Whether the section is on the page at all (the Window menu hides and shows it)."""
+        return self._layout.visible
+
+    @shown.setter
+    def shown(self, value: bool):
+        self._layout.visible = value
+
     def _label(self) -> str:
         return f"{'▸' if self.collapsed else '▾'}  {self.title}"
 
