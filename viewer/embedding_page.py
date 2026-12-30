@@ -16,7 +16,6 @@ import asyncio
 import html
 import os
 import re
-from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 import numpy as np
@@ -41,14 +40,13 @@ from .h5ad_export import h5ad_save_controls
 from .version import print_exception
 
 _ROTATE, _PAN, _LASSO = "Rotate", "Pan", "Lasso"
-_NEW = "A new selection"
+_NEW = "A new region"
 #: obs column "Save as field" writes the selections to (or _2, _3... if the file has one)
-_FIELD_BASE = "selections"
 #: what each DE comparison choice means, in de's terms (selections stand in for regions)
 _COMPARISONS = {
-    "Each selection vs all other cells": de.VS_REST,
-    "Each selection vs all other selections": de.VS_OTHERS,
-    "Selection A vs selection B": de.A_VS_B,
+    "Each region vs all other cells": de.VS_REST,
+    "Each region vs all other regions": de.VS_OTHERS,
+    "Region A vs region B": de.A_VS_B,
 }
 #: the 3-D view's starting angles (radians): turned a little, so it reads as 3-D at once
 _START_YAW, _START_PITCH = 0.6, 0.35
@@ -61,74 +59,6 @@ _GIZMO_AT, _GIZMO_LEN, _GIZMO_HIT = 58, 28, 40
 _GIZMO_COLORS = ["#d62728", "#2ca02c", "#1f77b4"]  # X, Y, Z
 _MIN_COLORING_HEIGHT = 340
 _ALL_CELLS = "All cells"
-
-
-@dataclass
-class Selection:
-    name: str
-    color: str
-    cells: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
-
-
-class Selections:
-    """Cells lassoed on the embedding. Looks like regions.Regions where de.comparisons and
-    h5ad_export use it (items, get, as_field)."""
-
-    def __init__(self, dataset):
-        self.dataset = dataset
-        self.items: list[Selection] = []
-        self._next = 1
-
-    def get(self, name: str) -> Selection | None:
-        return next((s for s in self.items if s.name == name), None)
-
-    def names(self) -> list[str]:
-        return [s.name for s in self.items]
-
-    def mask(self) -> np.ndarray:
-        out = np.zeros(self.dataset.adata.n_obs, dtype=bool)
-        for s in self.items:
-            out[s.cells] = True
-        return out
-
-    def as_field(self) -> pd.Categorical:
-        labels = np.full(self.dataset.adata.n_obs, None, dtype=object)
-        for s in self.items:
-            labels[s.cells] = s.name
-        return pd.Categorical(labels, categories=self.names())
-
-    def add(self, cells: np.ndarray, to: str | None) -> Selection:
-        sel = self.get(to) if to else None
-        if sel is None:
-            while self.get(f"Selection {self._next}") is not None:
-                self._next += 1
-            used = {s.color for s in self.items}
-            palette = default_categorical_palette(20)
-            color = next((c for c in palette[::2] + palette[1::2] if c not in used), palette[0])
-            sel = Selection(f"Selection {self._next}", color)
-            self._next += 1
-            self.items.append(sel)
-        sel.cells = np.union1d(sel.cells, cells)
-        return sel
-
-    def remove(self, name: str):
-        self.items = [s for s in self.items if s.name != name]
-
-    def rename(self, old: str, new: str) -> bool:
-        new = new.strip()
-        sel = self.get(old)
-        if sel is None or not new or (new != old and self.get(new) is not None):
-            return False
-        sel.name = new
-        return True
-
-
-def _field_name(adata) -> str:
-    name, i = _FIELD_BASE, 1
-    while name in adata.obs.columns:
-        i += 1
-        name = f"{_FIELD_BASE}_{i}"
-    return name
 
 
 def _default_point_size(n: int) -> float:
@@ -390,10 +320,22 @@ def build_embedding_page(state, shared=None):
             recolor()
             refresh_compute_on()
 
+    def projection() -> dict:
+        """How the embedding is drawn now (regions.project)."""
+        if is3d():
+            return {"comps": [int(w.value) - 1 for w in (comp_x, comp_y, comp_z)],
+                    "yaw": float(params.data["yaw"][0]), "pitch": float(params.data["pitch"][0])}
+        return {"comps": [int(comp_x.value) - 1, int(comp_y.value) - 1]}
+
+    if getattr(state, "embedding_regions", None) is None or state.embedding_regions.dataset is not ds:
+        state.embedding_regions = regions_mod.Regions(ds, regions_mod.EMBEDDING_KIND)
     selections_panel = _SelectionsPanel(state, ds, fig, lasso, pan_tool, projected, outline_source, label_source,
                                         on_change=on_selections_change,
                                         add_field=lambda col: add_and_announce_field(col, True),
-                                        color_by_genes=color_by_genes)
+                                        color_by_genes=color_by_genes, get_key=lambda: view["key"],
+                                        get_projection=projection,
+                                        get_shown=lambda: shared.sample_cells() if shared is not None else None,
+                                        store=state.embedding_regions)
     group_de = GroupDEPanel(state, get_dataset, color_by_genes)
 
     # -- choosing what's shown -------------------------------------------------------------
@@ -409,6 +351,7 @@ def build_embedding_page(state, shared=None):
                 dims.value = "2D"
 
     def refresh_embedding_options(select: str | None = None):
+        selections_panel.store.load_saved()  # (regions drawn on an embedding computed only now)
         options = keys_options()
         current = select or embed_select.value
         with pn.io.hold():
@@ -437,6 +380,8 @@ def build_embedding_page(state, shared=None):
                 syncing["on"] = False
             use_drag_mode()
             draw_positions()
+            selections_panel.refresh()
+            on_selections_change()
 
     syncing = {"on": False}
 
@@ -553,7 +498,7 @@ def build_embedding_page(state, shared=None):
         name = compute_on.value if compute_on.value != _ALL_CELLS else None
         sel = selections_panel.store.get(name) if name else None
         if name and sel is None:
-            compute_status.object = "That selection no longer exists."
+            compute_status.object = "That region no longer exists."
             return
         if sel is not None:
             kw.update(cells=np.sort(sel.cells), name=sel.name)
@@ -726,7 +671,8 @@ def build_embedding_page(state, shared=None):
     )
     if shared is None:
         controls.layout.min_height = _MIN_COLORING_HEIGHT
-    sidebar = pn.Column(embedding_card, controls.layout, selections_panel.card, group_de.card, *sidebar_cards,
+    sidebar = pn.Column(embedding_card, controls.layout, selections_panel.card, selections_panel.de_layout,
+                        group_de.card, *sidebar_cards,
                         width=380, sizing_mode="stretch_height", scroll=True)
     use_drag_mode()
     refresh_compute_on()
@@ -834,7 +780,7 @@ def build_embedding_page(state, shared=None):
     header_items = [save_fig_status]
     if own_clustering:  # (the Spatial tab has its own button for spatial data)
         save_btn, save_status = h5ad_save_controls(lambda: ds, lambda: state.pathways,
-                                                   lambda: (selections_panel.store, selections_panel.field_name),
+                                                   selections_panel.export_columns,
                                                    busy)
         header_row.append(save_btn)
         header_items.append(save_status)
@@ -871,6 +817,7 @@ def build_embedding_page(state, shared=None):
             turntable_items=[tt_direction, tt_seconds, pn.Row(tt_format, tt_button, sizing_mode="stretch_width",
                                                               margin=0), tt_status],
             display_items=[point_size, opacity], selections_card=selections_panel.card,
+            region_de=selections_panel.de_layout, export_regions=selections_panel.export_columns,
             save_controls=save_fig_controls, save_status=save_fig_status, set_active=set_active,
             show_sample=show_sample, is3d=is3d, select_embedding=refresh_embedding_options,
         )
@@ -880,43 +827,47 @@ def build_embedding_page(state, shared=None):
 
 
 class _SelectionsPanel:
-    """The sidebar card listing the lasso selections, with their differential expression."""
+    """The Single cell view's Regions panel: regions lassoed on the embedding shown (regions.py,
+    `coords` = its obsm key), and comparing them by differential expression (`de_layout`).
+    `get_key`: () -> the embedding shown (None: none); `get_projection`: () -> how it's drawn
+    now (regions.project); `get_shown`: () -> the cells drawn (None: all)."""
 
     def __init__(self, state, dataset, fig, lasso, pan_tool, projected, outline_source, label_source, on_change,
-                 add_field, color_by_genes):
+                 add_field, color_by_genes, get_key, get_projection, get_shown=lambda: None, store=None):
         self.state = state
         self.dataset = dataset
-        self.store = Selections(dataset)
+        self.store = store if store is not None else regions_mod.Regions(dataset, regions_mod.EMBEDDING_KIND)
         self.projected = projected
+        self.get_key, self.get_projection, self.get_shown = get_key, get_projection, get_shown
         self.outline_source = outline_source
         self.label_source = label_source
         self._outlines: list[tuple[str, str, list]] = []  # (name, color, [(xs, ys), ...]) as drawn
         self.on_change = on_change
         self.add_field = add_field
         self.color_by_genes = color_by_genes
-        self.field_name = _field_name(dataset.adata)
         self.on_draw_toggle = None  # (on) -> None: set by the page, switches the drag mode
         fig.on_event(SelectionGeometry, self._on_lasso)
+        self.store.listeners.append(self._changed)
 
-        self.draw_toggle = pn.widgets.Toggle(name="✎ Select cells (lasso)", button_type="primary",
+        self.draw_toggle = pn.widgets.Toggle(name="✎ Draw regions (lasso)", button_type="primary",
                                              button_style="outline", sizing_mode="stretch_width", margin=(8, 5, 2, 5))
         self.draw_toggle.param.watch(self._on_toggle, "value")
         self._syncing = False
-        self.target = pn.widgets.Select(name="Each lasso", options=[_NEW], value=_NEW, sizing_mode="stretch_width")
+        self.target = pn.widgets.Select(name="Each lasso draws", options=[_NEW], value=_NEW,
+                                        sizing_mode="stretch_width")
         self.list_box = pn.Column(sizing_mode="stretch_width", margin=(4, 0))
-        self.only_selected = pn.widgets.Checkbox(name="Gray out cells outside the selections", value=False,
+        self.only_selected = pn.widgets.Checkbox(name="Gray out cells outside the regions", value=False,
                                                  margin=(6, 5, 2, 5))
         self.only_selected.param.watch(lambda e: self.on_change(), "value")
-        self.show_outlines = pn.widgets.Checkbox(name="Outline and name the selections", value=True,
-                                                 margin=(2, 5, 2, 5))
+        self.show_outlines = pn.widgets.Checkbox(name="Show region outlines", value=True, margin=(2, 5, 2, 5))
         self.show_outlines.param.watch(lambda e: self.refresh_outlines(), "value")
-        self.save_btn = pn.widgets.Button(name=f"Save as field '{self.field_name}'", sizing_mode="stretch_width",
-                                          margin=(5, 5), description="Adds the selections as a field to color by")
+        self.save_btn = pn.widgets.Button(name="Save as field", sizing_mode="stretch_width", margin=(5, 5),
+                                          description="Adds this embedding's regions as a field to color by")
         self.save_btn.on_click(self._on_save)
         self.status = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5))
         self.comparison = pn.widgets.Select(name="Compare", options=list(_COMPARISONS), sizing_mode="stretch_width")
-        self.sel_a = pn.widgets.Select(name="Selection A", options=[], sizing_mode="stretch_width", visible=False)
-        self.sel_b = pn.widgets.Select(name="Selection B", options=[], sizing_mode="stretch_width", visible=False)
+        self.sel_a = pn.widgets.Select(name="Region A", options=[], sizing_mode="stretch_width", visible=False)
+        self.sel_b = pn.widgets.Select(name="Region B", options=[], sizing_mode="stretch_width", visible=False)
         self.method = pn.widgets.Select(name="Test", options=list(de.METHODS), sizing_mode="stretch_width")
         self.de_btn = pn.widgets.Button(name="Run differential expression", button_type="primary",
                                         sizing_mode="stretch_width", margin=(8, 5, 4, 5))
@@ -927,19 +878,28 @@ class _SelectionsPanel:
         self.de_btn.on_click(self._on_run_de)
         self.last_btn.on_click(lambda e: state.de_dialog.open())
         self.empty_hint = pn.pane.HTML(
-            "No selections yet: turn on <b>Select cells</b> and drag around cells on the plot - in 2-D or 3-D.",
-            styles=HINT_STYLE, sizing_mode="stretch_width", margin=(4, 5))
+            "No regions on this embedding yet: turn on <b>Draw regions</b> and drag around cells on the "
+            "plot - in 2-D or 3-D.", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(4, 5))
         self._compared_first_two = False
         self.card = Collapsible(
             self.draw_toggle, self.target, self.empty_hint, self.list_box, self.only_selected, self.show_outlines,
-            self.save_btn,
-            self.status, pn.pane.HTML("<b>Differential expression</b>", margin=(10, 5, 0, 5)),
-            self.comparison, self.sel_a, self.sel_b, self.method, self.de_btn, self.last_btn, self.de_status,
-            title="Selections & differential expression", collapsed=True,
+            self.save_btn, self.status,
+            title="Regions", collapsed=True,
         )
+        # Comparing the regions: under the card on the single-cell page, in the Differential
+        # expression dialog in the editor frame.
+        self.de_layout = pn.Column(
+            pn.pane.HTML("<b>Between regions on this embedding</b>", margin=(10, 5, 0, 5)),
+            self.comparison, self.sel_a, self.sel_b, self.method, self.de_btn, self.last_btn, self.de_status,
+            sizing_mode="stretch_width", margin=0)
         self.refresh()
 
     # -- used by the page ------------------------------------------------------------------
+    def here(self) -> regions_mod.RegionView:
+        """The regions on the embedding shown."""
+        key = self.get_key()
+        return self.store.in_coords(key) if key else regions_mod.RegionView(self.dataset, [])
+
     def draw_toggle_state(self, on: bool):
         self._syncing = True
         try:
@@ -948,20 +908,24 @@ class _SelectionsPanel:
             self._syncing = False
 
     def mask_colors(self, colors: np.ndarray) -> np.ndarray:
-        if not self.only_selected.value or not self.store.items:
+        here = self.here()
+        if not self.only_selected.value or not here.items:
             return colors
-        return np.where(self.store.mask(), colors, GRAY_RGBA).astype(np.uint32)
+        return np.where(here.mask(), colors, GRAY_RGBA).astype(np.uint32)
 
     def refresh_outlines(self):
-        """Outlines each selection's cells where they're drawn now (any embedding, 2-D or the
-        3-D view's current angle), named above its largest part."""
+        """Outlines each region's cells (those drawn: the sample shown) where they're drawn now
+        (any components, 2-D or the 3-D view's current angle), named above its largest part."""
         self._outlines = []
-        if self.show_outlines.value and self.store.items:
+        here = self.here()
+        if self.show_outlines.value and here.items:
             xy = self.projected()
-            for s in self.store.items:
-                lines = embeddings.cell_outlines(xy, s.cells)
+            shown = self.get_shown()
+            for r in here.items:
+                cells = r.cells if shown is None else np.intersect1d(r.cells, shown, assume_unique=True)
+                lines = embeddings.cell_outlines(xy, cells)
                 if lines:
-                    self._outlines.append((s.name, s.color, [(line[:, 0], line[:, 1]) for line in lines]))
+                    self._outlines.append((r.name, r.color, [(line[:, 0], line[:, 1]) for line in lines]))
         xs, ys, colors, labels = [], [], [], {"x": [], "y": [], "text": [], "color": []}
         for name, color, polygons in self._outlines:
             for pxs, pys in polygons:
@@ -978,16 +942,24 @@ class _SelectionsPanel:
         """The outlines as drawn, for figure_export."""
         return list(self._outlines)
 
+    def export_columns(self) -> list[tuple]:
+        """(regions, obs column) for each embedding with regions: what .h5ad export saves."""
+        return self.store.export_sets()
+
     def refresh(self):
-        items = self.store.items
-        self.list_box[:] = [self._row(s) for s in items]
+        here = self.here()
+        items = here.items
+        self.list_box[:] = [self._row(r) for r in items]
         self.empty_hint.visible = not items
         self.save_btn.disabled = self.only_selected.disabled = not items
-        options = [_NEW] + [f"Add to {s.name}" for s in items]
+        key = self.get_key()
+        if key:
+            self.save_btn.name = f"Save as field '{self.store.field_name(key)}'"
+        options = [_NEW] + [f"Add to {r.name}" for r in items]
         keep = self.target.value if self.target.value in options else _NEW
         self.target.options = options
         self.target.value = keep
-        names = self.store.names()
+        names = here.names()
         for w, default in ((self.sel_a, 0), (self.sel_b, 1)):
             w.options = names
             if w.value not in names:
@@ -1007,34 +979,22 @@ class _SelectionsPanel:
             self.refresh()
             self.on_change()
 
-    def _row(self, s: Selection) -> pn.viewable.Viewable:
-        picker = pn.widgets.ColorPicker(value=s.color, name="", width=_SWATCH_SIZE, height=_SWATCH_SIZE,
+    def _row(self, r: regions_mod.Region) -> pn.viewable.Viewable:
+        picker = pn.widgets.ColorPicker(value=r.color, name="", width=_SWATCH_SIZE, height=_SWATCH_SIZE,
                                         margin=(14, 6, 0, 8), stylesheets=[_SWATCH_CSS])
+        picker.param.watch(lambda e, n=r.name: self.store.set_color(n, e.new), "value")
+        name = pn.widgets.TextInput(value=r.name, width=140, margin=(5, 4))
 
-        def on_color(event, sel=s):
-            sel.color = event.new
-            self._changed()
-
-        picker.param.watch(on_color, "value")
-        name = pn.widgets.TextInput(value=s.name, width=140, margin=(5, 4))
-
-        def on_rename(event, old=s.name):
-            if self.store.rename(old, event.new):
-                self._changed()
-            else:
+        def on_rename(event, old=r.name):
+            if not self.store.rename(old, event.new):
                 event.obj.value = old
 
         name.param.watch(on_rename, "value")
-        count = pn.pane.HTML(f"{len(s.cells):,} cells", margin=(12, 4, 0, 4), sizing_mode="stretch_width",
+        count = pn.pane.HTML(f"{len(r.cells):,} cells", margin=(12, 4, 0, 4), sizing_mode="stretch_width",
                              styles={"font-size": "12px", "color": "var(--sv-text-muted)"})
         delete = pn.widgets.Button(name="✕", width=32, button_type="light", margin=(5, 5),
-                                   description=f"Delete {s.name}")
-
-        def on_delete(event, nm=s.name):
-            self.store.remove(nm)
-            self._changed()
-
-        delete.on_click(on_delete)
+                                   description=f"Delete {r.name}")
+        delete.on_click(lambda e, n=r.name: (setattr(self.status, "object", ""), self.store.remove(n)))
         return pn.Row(picker, name, count, delete, sizing_mode="stretch_width", margin=0)
 
     def _on_toggle(self, event):
@@ -1050,54 +1010,59 @@ class _SelectionsPanel:
         if not event.final or geometry.get("type") != "poly":
             return
         xs, ys = list(geometry.get("x", [])), list(geometry.get("y", []))
-        if len(xs) < 3:
+        key = self.get_key()
+        if len(xs) < 3 or key is None:
             return
-        inside = regions_mod.cells_in_polygon(self.projected(), xs, ys)
         target = self.target.value
         to = target.removeprefix("Add to ") if target != _NEW else None
-        sel = self.store.add(np.flatnonzero(inside), to)
-        self.draw_toggle.value = False  # one lasso, one selection: back to panning / turning
+        region = self.store.add_polygon("", xs, ys, to=to, coords=key, projection=self.get_projection())
+        self.draw_toggle.value = False  # one lasso, one region: back to panning / turning
         self.card.collapsed = False
-        self._changed()
-        self.status.object = (f"{'Grew' if to else 'Made'} <b>{html.escape(sel.name)}</b>: {len(sel.cells):,} cells."
-                              if len(sel.cells) else f"<b>{html.escape(sel.name)}</b> has no cells yet.")
+        self.status.object = (f"{'Grew' if to else 'Drew'} <b>{html.escape(region.name)}</b>: "
+                              f"{len(region.cells):,} cells (of every sample)."
+                              if len(region.cells) else f"<b>{html.escape(region.name)}</b> has no cells yet.")
 
     def _on_save(self, event):
-        col = self.field_name
+        key = self.get_key()
+        if key is None:
+            return
+        here = self.here()
+        col = self.store.field_name(key)
         adata = self.dataset.adata
-        adata.obs[col] = self.store.as_field()
-        adata.uns[f"{col}_colors"] = [s.color for s in self.store.items]
+        adata.obs[col] = here.as_field()
+        adata.uns[f"{col}_colors"] = [r.color for r in here.items]
         self.add_field(col)
-        self.status.object = f"Saved as the field <b>{col}</b>. Save again after changing the selections."
+        self.status.object = f"Saved as the field <b>{col}</b>. Save again after changing the regions."
 
     def _update_de_widgets(self, *events):
         mode = _COMPARISONS[self.comparison.value]
         self.sel_a.visible = self.sel_b.visible = mode == de.A_VS_B
         needed = 1 if mode == de.VS_REST else 2
-        k = len(self.store.items)
+        k = len(self.here().items)
         self.de_btn.disabled = k < needed
         self.de_status.object = "" if k >= needed else (
-            f"Select {'cells' if needed == 1 else 'at least two groups of cells'} first.")
+            f"Draw {'a region' if needed == 1 else 'at least two regions'} on this embedding first.")
 
     def _comparisons(self) -> list[tuple]:
         mode = _COMPARISONS[self.comparison.value]
+        here = self.here()
         if mode != de.VS_REST:
-            return de.comparisons(self.store, mode, self.sel_a.value, self.sel_b.value)
+            return de.comparisons(here, mode, self.sel_a.value, self.sel_b.value)
         everyone = np.arange(self.dataset.adata.n_obs)
-        return [(s.name, s.cells, "all other cells", np.setdiff1d(everyone, s.cells)) for s in self.store.items]
+        return [(r.name, r.cells, "all other cells", np.setdiff1d(everyone, r.cells)) for r in here.items]
 
     async def _on_run_de(self, event):
         try:
             comparisons = self._comparisons()
         except ValueError as exc:
-            self.de_status.object = html.escape(str(exc).replace("region", "selection"))
+            self.de_status.object = html.escape(str(exc))
             return
         method = de.METHODS[self.method.value]
         results, errors = [], []
         busy = self.state.busy
         k = len(comparisons)
         try:
-            async with busy.show("Comparing selections (differential expression)...",
+            async with busy.show("Comparing regions (differential expression)...",
                                  f"{k} comparison{'s' if k != 1 else ''}, {self.method.value}"):
                 for group, g_cells, ref, r_cells in comparisons:
                     busy.step(f"{group} vs {ref}")

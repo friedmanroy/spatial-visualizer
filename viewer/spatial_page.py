@@ -25,6 +25,7 @@ from .colors import GRAY_RGBA
 from .figure_saving import add_coloring, figure_save_controls
 from .h5ad_export import h5ad_save_controls
 from .group_de import GroupDEPanel
+from . import regions as regions_mod
 from .regions_panel import RegionsPanel
 from .version import print_exception
 
@@ -1270,9 +1271,17 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         prepare_figure, state.busy,
         "Saves exactly what the plot shows now - same view, colors, regions - as a figure with a legend",
     )
+    def embedding_region_sets() -> list[tuple]:
+        """The regions drawn in the Single cell view, one column per embedding."""
+        if dataset.pooled_from is not None:
+            return []
+        if state.embedding_regions is None or state.embedding_regions.dataset is not dataset:
+            state.embedding_regions = regions_mod.Regions(dataset, regions_mod.EMBEDDING_KIND)
+        return state.embedding_regions.export_sets()
+
     save_h5ad_button, save_h5ad_status = h5ad_save_controls(
         lambda: dataset, lambda: state.pathways,
-        lambda: (regions_panel.regions, regions_panel.field_name), state.busy,
+        lambda: [(regions_panel.regions, regions_panel.field_name), *embedding_region_sets()], state.busy,
     )
     export_html_button = pn.widgets.Button(
         name="Export HTML…", width=120, margin=(8, 10, 0, 0),

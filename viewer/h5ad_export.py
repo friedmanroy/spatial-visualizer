@@ -66,22 +66,32 @@ def pathway_scores(dataset, pathways: dict, report=_no_report) -> dict[str, np.n
     return out
 
 
+def _region_sets(regions, regions_column) -> list[tuple]:
+    """[(regions, obs column), ...] from either one set (regions, column) or a list of them."""
+    if isinstance(regions, (list, tuple)):
+        return [(r, c) for r, c in regions if r is not None and r.items and c]
+    return [(regions, regions_column)] if regions is not None and regions.items and regions_column else []
+
+
 def build(dataset, pathways: dict, regions=None, regions_column: str | None = None,
           report=_no_report) -> ad.AnnData:
     """The AnnData to save (see the module docstring). `regions`: the drawn regions
-    (regions.Regions), saved as obs[`regions_column`] if any were drawn."""
+    (regions.Regions), saved as obs[`regions_column`] if any were drawn - or a list of
+    (regions, column) pairs, one per view (spatial, each embedding) with regions."""
     adata = dataset.adata
     obs = adata.obs.copy()
     for name, scores in pathway_scores(dataset, pathways, report).items():
         # by its saved name, so reopening a saved file and saving again re-scores the same column
         obs[_UNSAFE_NAME_CHARS.sub("_", PATHWAY_PREFIX + name)] = np.asarray(scores, dtype=np.float32)
     uns = dict(adata.uns)
-    if regions is not None and regions.items and regions_column:
-        obs[regions_column] = regions.as_field()
-        uns[f"{regions_column}_colors"] = [r.color for r in regions.items]
+    sets = _region_sets(regions, regions_column)
+    for region_set, column in sets:
+        obs[column] = region_set.as_field()
+        uns[f"{column}_colors"] = [r.color for r in region_set.items]
+    region_columns = {c for _, c in sets}
     report("Adding the categories' colors")
     for col in adata.obs.columns:
-        if not isinstance(obs[col].dtype, pd.CategoricalDtype) or col == regions_column:
+        if not isinstance(obs[col].dtype, pd.CategoricalDtype) or col in region_columns:
             continue
         spec = dataset.classify(col)
         categories = [str(c) for c in obs[col].cat.categories]
@@ -119,7 +129,8 @@ def save(dataset, path: str, pathways: dict, regions=None, regions_column: str |
 
 def h5ad_save_controls(get_dataset, get_pathways, get_regions, busy) -> tuple[pn.widgets.Button, pn.pane.HTML]:
     """(the "Save .h5ad…" button, status line to place under it). `get_regions()`
-    returns (regions.Regions or None, the obs column to save them as)."""
+    returns (regions.Regions or None, the obs column to save them as), or a list of such
+    pairs."""
     button = pn.widgets.Button(
         name="Save .h5ad…", width=120, margin=(8, 10, 0, 0),
         description="Saves the data with everything the viewer added - clusterings, cell types, "

@@ -207,8 +207,11 @@ later option.
    Display panels. Unlike the design below, the two views are still two Bokeh figures swapped in
    the canvas area, not one figure with swapped coordinates (`coords.py`): the embedding view's
    3-D projection lives in its own figure, and swapping figures kept both working unchanged.
-2. Lasso selections become Single cell regions, in the same Regions panel, DE dialog and .h5ad
-   export as spatial regions (replacing `embedding_page`'s separate selections code).
+2. **Done:** lasso selections are Single cell regions, kept in `regions.Regions` (kind "embedding")
+   with the embedding each was drawn on and how it was drawn (components, and the 3-D angle).
+   The Regions panel lists the regions on the embedding shown; Analysis → Differential
+   expression compares the regions of the view shown. The .h5ad export writes one column per
+   view: `regions` (spatial, unchanged) and `regions_<embedding>` for each embedding with regions.
 3. Single-cell files (no spatial coordinates) open in the frame too, with Spatial greyed out.
 4. Data pooled into hexagons gets a Single cell view of its hexagons.
 

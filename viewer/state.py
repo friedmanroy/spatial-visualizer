@@ -784,6 +784,7 @@ class AppState:
         self.run_celltyping = None
         # The Spatial tab's drawn regions (regions.Regions), for the Align image tab.
         self.regions = None
+        self.embedding_regions = None  # (regions.Regions) drawn on the embeddings
         # Called with a sample's id after the Align image tab moved its cells (or put them back).
         self.alignment_listeners: list = []
         # Called with no arguments after a tissue image was loaded into uns['spatial'].

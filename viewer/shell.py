@@ -84,6 +84,8 @@ class _Frame:
         about = pn.pane.HTML(f"<p>{html.escape(APP_NAME_AND_VERSION)}</p>", sizing_mode="stretch_width")
         parts.group_de_card.collapsed = False
         self.sc_save = pn.Column(sizing_mode="stretch_width", margin=0, visible=False)
+        # Comparing regions: the regions of the view shown (each view has its own).
+        self.region_de_slot = pn.Column(parts.region_de, sizing_mode="stretch_width", margin=0)
         self.dialogs = {
             "add": Dialog("Add samples", parts.add_panel),
             "rename": Dialog("Rename samples", parts.rename_panel),
@@ -91,7 +93,7 @@ class _Frame:
             "gene filter": Dialog("Gene filter", state.gene_filter.layout),
             # Cell types are suggested for Leiden's clusters, as they're found: one dialog for both.
             "leiden": Dialog("Leiden clustering & cell types", *parts.leiden_items, *parts.typing_items, width=520),
-            "de": Dialog("Differential expression", parts.region_de, parts.group_de_card, width=520),
+            "de": Dialog("Differential expression", self.region_de_slot, parts.group_de_card, width=520),
             "about": Dialog("About", about, width=380),
         }
         if single_cell is not None:
@@ -194,6 +196,7 @@ class _Frame:
             parts.save_controls.visible = spatial
             self.sc_save.visible = not spatial
             sc.set_active(not spatial)
+            self.region_de_slot[:] = [parts.region_de if spatial else sc.region_de]
             if spatial and self._spatial_stale:
                 self._spatial_stale = False
                 parts.recolor()
@@ -292,11 +295,7 @@ class _Frame:
             self.set_view(SPATIAL)
             self.dialogs["Align image"].show()
         elif item == "Differential expression…":
-            if self.view == SINGLE_CELL:
-                self.message.object = "In the Single cell view, regions are compared in the Regions panel."
-                self.open_panel("Regions")
-            else:
-                self.dialogs["de"].show()
+            self.dialogs["de"].show()
         elif item == "Reset panel layout":
             with pn.io.hold():
                 self.shown = {name: True for name in self.shown}

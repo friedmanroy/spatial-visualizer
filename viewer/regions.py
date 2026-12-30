@@ -1,4 +1,5 @@
-"""Regions of the tissue drawn with the lasso on the Spatial tab.
+"""Regions drawn with the lasso: on the tissue (the Spatial view), or on an embedding (the
+Single cell view, plans/editor-layout.md phase 1b).
 
 A region is one or more polygons (in obsm['spatial'] units) on one sample, plus the
 cells inside them. Membership is tested against every cell of the sample - not just
@@ -7,6 +8,12 @@ is always a set of real cells. Only the polygons are saved (in the dataset's cac
 file, with the obs column that split the samples); the cells are found again when the
 file is next opened. Regions drawn while the samples were split by another column are
 kept in the cache untouched, and come back when that column is chosen again.
+
+A region drawn on an embedding (`coords`: the obsm key, e.g. "X_umap") covers the cells of every
+sample inside its outline, as drawn: each outline keeps the projection it was drawn in (the
+components shown and, in 3-D, the angle), so its cells are found again the same way when the file
+is next opened. Each view has its own Regions store (`kind`); both save to the same cache list
+without touching each other's entries.
 """
 from __future__ import annotations
 
@@ -16,19 +23,26 @@ import numpy as np
 import pandas as pd
 from matplotlib.path import Path
 
+from . import embeddings
 from .colors import default_categorical_palette
 
 #: obs column "Save as field" writes the regions to (see field_name)
 FIELD_NAME = "regions"
+#: a region's `coords` when it's drawn on the tissue
+SPATIAL = "spatial"
+#: Regions(kind=...): the store of the Spatial view, or of the Single cell view
+SPATIAL_KIND, EMBEDDING_KIND = "spatial", "embedding"
 
 
-def field_name(adata) -> str:
-    """FIELD_NAME, or FIELD_NAME_2, _3... if the file itself already has such a column,
-    so saving the regions never overwrites the file's own data."""
-    name, i = FIELD_NAME, 1
+def field_name(adata, coords: str = SPATIAL) -> str:
+    """FIELD_NAME (for an embedding's regions, FIELD_NAME_<key>), or with _2, _3... if the
+    file itself already has such a column, so saving the regions never overwrites the
+    file's own data."""
+    base = FIELD_NAME if coords == SPATIAL else f"{FIELD_NAME}_{coords}"
+    name, i = base, 1
     while name in adata.obs.columns:
         i += 1
-        name = f"{FIELD_NAME}_{i}"
+        name = f"{base}_{i}"
     return name
 
 
@@ -39,10 +53,29 @@ class Region:
     color: str
     polygons: list[tuple[list[float], list[float]]] = field(default_factory=list)  # (xs, ys) each
     cells: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))  # obs indices
+    #: where it was drawn: SPATIAL, or the obsm key of an embedding
+    coords: str = SPATIAL
+    #: on an embedding, each polygon's projection (see project): {"comps": [...], "yaw", "pitch"}
+    projections: list[dict] = field(default_factory=list)
 
     def to_json(self) -> dict:
-        return {"name": self.name, "sample": self.sample, "color": self.color,
-                "polygons": [[list(map(float, xs)), list(map(float, ys))] for xs, ys in self.polygons]}
+        out = {"name": self.name, "sample": self.sample, "color": self.color,
+               "polygons": [[list(map(float, xs)), list(map(float, ys))] for xs, ys in self.polygons]}
+        if self.coords != SPATIAL:
+            out.update(coords=self.coords, projections=self.projections)
+        return out
+
+
+def project(adata, key: str, projection: dict) -> np.ndarray:
+    """(n, 2): every cell where it's drawn on the embedding `key` in `projection` - its
+    components (2: as they are; 3: in the unit cube, turned by yaw and pitch), as the Single
+    cell view draws them."""
+    E = np.asarray(adata.obsm[key])
+    comps = [int(c) for c in projection["comps"]]
+    if len(comps) == 3:
+        pts = embeddings.unit_cube(E[:, comps])
+        return pts @ embeddings.rotation(float(projection.get("yaw", 0.0)), float(projection.get("pitch", 0.0))).T
+    return E[:, comps].astype(np.float64)
 
 
 def cells_in_polygon(coords: np.ndarray, xs, ys) -> np.ndarray:
@@ -116,37 +149,75 @@ def simplify_outline(xs, ys, max_points: int = MAX_OUTLINE_POINTS) -> tuple[list
 
 
 class Regions:
-    """The regions drawn on one dataset. Calls each of `listeners` after every change,
-    and saves the regions to the dataset's cache file (if it has one)."""
+    """The regions drawn in one view (`kind`) of one dataset. Calls each of `listeners`
+    after every change, and saves the regions to the dataset's cache file (if it has one),
+    leaving the other view's - and other sample splits' - saved regions as they are."""
 
-    def __init__(self, dataset):
+    def __init__(self, dataset, kind: str = SPATIAL_KIND):
         self.dataset = dataset
+        self.kind = kind
         self.items: list[Region] = []
         self.listeners: list = []
         self._next_number = 1
-        # Saved regions of other sample splits: kept as they are, and saved back with ours.
-        self._other_saved: list[dict] = []
-        cache = dataset.color_cache
-        for saved in (cache.get_regions() if cache is not None else []):
+        self.load_saved()
+
+    def _owns(self, saved: dict) -> bool:
+        """Whether a saved region is one of this store's (to load, and to replace on saving)."""
+        coords = saved.get("coords", SPATIAL)
+        if self.kind == SPATIAL_KIND:
             # Regions saved before the column was recorded count as drawn on the current one.
-            same_split = saved.get("sample_column", dataset.sample_col) == dataset.sample_col
-            if not same_split or saved.get("sample") not in dataset.sample_ids:
-                self._other_saved.append(saved)
+            same_split = saved.get("sample_column", self.dataset.sample_col) == self.dataset.sample_col
+            return coords == SPATIAL and same_split and saved.get("sample") in self.dataset.sample_ids
+        # On an embedding not (yet) computed in this session: kept as saved, until it is.
+        return coords != SPATIAL and coords in self.dataset.adata.obsm
+
+    def load_saved(self) -> int:
+        """Loads the saved regions this store owns and doesn't have yet (e.g. after an
+        embedding they were drawn on was computed); returns how many."""
+        cache = self.dataset.color_cache
+        have = {(r.coords, r.name) for r in self.items}
+        added = 0
+        for saved in (cache.get_regions() if cache is not None else []):
+            coords = saved.get("coords", SPATIAL)
+            if not self._owns(saved) or (coords, saved["name"]) in have:
                 continue
             # Outlines saved before they were simplified on drawing get simplified now.
-            region = Region(saved["name"], saved["sample"], saved["color"],
+            region = Region(saved["name"], saved.get("sample", ""), saved["color"],
                             [(xs, ys) if len(xs) <= MAX_OUTLINE_POINTS else simplify_outline(xs, ys)
-                             for xs, ys in saved.get("polygons", [])])
-            self._update_cells(region)
+                             for xs, ys in saved.get("polygons", [])],
+                            coords=coords, projections=list(saved.get("projections", [])))
+            try:
+                self._update_cells(region)
+            except (KeyError, IndexError, ValueError):  # (an embedding since replaced by a smaller one)
+                continue
             self.items.append(region)
+            added += 1
         self._next_number = len(self.items) + 1
+        return added
 
     # -- queries -------------------------------------------------------------------
+    def field_name(self, coords: str = SPATIAL) -> str:
+        """The obs column this store's regions on `coords` are saved as ("Save as field",
+        .h5ad export): chosen once per session, so both always use the same one."""
+        names = self.__dict__.setdefault("_field_names", {})
+        if coords not in names:
+            names[coords] = field_name(self.dataset.adata, coords)
+        return names[coords]
+
+    def export_sets(self) -> list[tuple["RegionView", str]]:
+        """(regions, obs column) for each set of coordinates with regions - what .h5ad export saves."""
+        return [(self.in_coords(c), self.field_name(c)) for c in dict.fromkeys(r.coords for r in self.items)]
+
     def get(self, name: str) -> Region | None:
         return next((r for r in self.items if r.name == name), None)
 
     def in_sample(self, sample: str) -> list[Region]:
         return [r for r in self.items if r.sample == sample]
+
+    def in_coords(self, coords: str) -> "RegionView":
+        """The regions drawn on `coords` (an embedding's key), shaped like a Regions for
+        de.comparisons, h5ad export and the like."""
+        return RegionView(self.dataset, [r for r in self.items if r.coords == coords])
 
     def names(self) -> list[str]:
         return [r.name for r in self.items]
@@ -166,14 +237,18 @@ class Regions:
         return pd.Categorical(labels, categories=self.names())
 
     # -- changes -------------------------------------------------------------------
-    def add_polygon(self, sample: str, xs, ys, to: str | None = None) -> Region:
-        """Adds the lasso polygon (xs, ys) drawn on `sample` to the region named `to`,
-        or as a new region if None."""
+    def add_polygon(self, sample: str, xs, ys, to: str | None = None, coords: str = SPATIAL,
+                    projection: dict | None = None) -> Region:
+        """Adds the lasso polygon (xs, ys) drawn on `sample` - or, on an embedding (`coords`),
+        in `projection` (see project) over every sample - to the region named `to`, or as a
+        new region if None."""
         region = self.get(to) if to else None
         if region is None:
-            region = Region(self._new_name(), sample, self._new_color())
+            region = Region(self._new_name(), sample, self._new_color(), coords=coords)
             self.items.append(region)
         region.polygons.append(simplify_outline(xs, ys))
+        if region.coords != SPATIAL:
+            region.projections.append(dict(projection or {}))
         self._update_cells(region)
         self._changed()
         return region
@@ -197,7 +272,7 @@ class Regions:
         self._changed()
 
     def remove_sample(self, sample: str) -> int:
-        """Removes the regions drawn on `sample`; returns how many there were."""
+        """Removes the regions drawn on `sample` (on the tissue); returns how many there were."""
         n = len(self.in_sample(sample))
         if n:
             self.items = [r for r in self.items if r.sample != sample]
@@ -226,6 +301,18 @@ class Regions:
             self._changed()
 
     def _update_cells(self, region: Region):
+        if region.coords != SPATIAL:
+            adata = self.dataset.adata
+            inside = np.zeros(adata.n_obs, dtype=bool)
+            drawn = {}  # (each projection is computed once)
+            for (xs, ys), projection in zip(region.polygons, region.projections):
+                key = repr(sorted(projection.items()))
+                if key not in drawn:
+                    drawn[key] = project(adata, region.coords, projection)
+                xy = drawn[key]
+                inside |= cells_in_polygon(np.where(np.isfinite(xy), xy, np.inf), xs, ys)
+            region.cells = np.flatnonzero(inside)
+            return
         idx = self.dataset.sample_indices(region.sample)
         coords = self.dataset.sample_coords(region.sample)
         inside = np.zeros(len(idx), dtype=bool)
@@ -250,9 +337,36 @@ class Regions:
         return palette[len(self.items) % len(palette)]
 
     def _changed(self):
-        if self.dataset.color_cache is not None:
+        cache = self.dataset.color_cache
+        if cache is not None:
             column = self.dataset.sample_col
-            self.dataset.color_cache.set_regions(
-                [{**r.to_json(), "sample_column": column} for r in self.items] + self._other_saved)
+            others = [saved for saved in cache.get_regions() if not self._owns(saved)]
+            cache.set_regions([{**r.to_json(), "sample_column": column} for r in self.items] + others)
         for listener in self.listeners:
             listener()
+
+
+class RegionView:
+    """Some of a store's regions (e.g. those on one embedding), with the queries that
+    de.comparisons, h5ad export and the panels use."""
+
+    def __init__(self, dataset, items: list[Region]):
+        self.dataset, self.items = dataset, items
+
+    def get(self, name: str) -> Region | None:
+        return next((r for r in self.items if r.name == name), None)
+
+    def names(self) -> list[str]:
+        return [r.name for r in self.items]
+
+    def mask(self) -> np.ndarray:
+        out = np.zeros(self.dataset.adata.n_obs, dtype=bool)
+        for r in self.items:
+            out[r.cells] = True
+        return out
+
+    def as_field(self) -> pd.Categorical:
+        labels = np.full(self.dataset.adata.n_obs, None, dtype=object)
+        for r in self.items:
+            labels[r.cells] = r.name
+        return pd.Categorical(labels, categories=self.names())
