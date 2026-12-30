@@ -143,6 +143,7 @@ def export_html_main(argv: list[str]) -> int:
                     else pathways_mod.load_pathways(DEFAULT_PATHWAYS_PATH))
         if args.pathways and not pathways:
             raise ValueError(f"No pathways found in {args.pathways}.")
+        from . import regions as regions_mod
         from .regions import Regions
         regions = Regions(ds)  # regions drawn on this file in the viewer, if any
         options = html_export.ExportOptions(
@@ -151,7 +152,7 @@ def export_html_main(argv: list[str]) -> int:
             max_megabytes=args.max_size,
             fields=split(args.fields), pathways=split(args.pathway_names),
             drop_background_genes=args.drop_background_genes,
-            regions=[(r.name, r.color, r.sample, r.polygons) for r in regions.items],
+            regions=[(r.name, r.color, r.sample, regions_mod.drawn_outlines(r)) for r in regions.items],
         )
         output = args.output or os.path.splitext(args.inputs[0].rstrip(os.sep))[0] + ".html"
         meta = html_export.export(ds, pathways, options, output, report=loading._print)

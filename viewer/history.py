@@ -48,7 +48,11 @@ class History:
             return
         last = self.done[-1] if self.done else None
         if merge is not None and last is not None and last.merge == merge and not self.undone:
-            last.redo = redo
+            # One step: undoing runs this change's undo and then the earlier one's; redoing
+            # runs them the other way round.
+            first_undo, first_redo = last.undo, last.redo
+            last.undo = lambda: (undo(), first_undo())
+            last.redo = lambda: (first_redo(), redo())
             return
         self.done.append(Step(label, undo, redo, merge))
         session_log.action(f"change: {label}")

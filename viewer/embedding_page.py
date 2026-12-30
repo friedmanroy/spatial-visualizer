@@ -184,11 +184,11 @@ def build_embedding_page(state, shared=None):
     bounds_renderer = fig.scatter("x", "y", source=bounds, visible=False)
     fig.x_range.renderers = [bounds_renderer]
     fig.y_range.renderers = [bounds_renderer]
-    outline_source = ColumnDataSource(data={"xs": [], "ys": [], "color": []})
+    outline_source = ColumnDataSource(data={"xs": [], "ys": [], "color": [], "fill": []})
     label_source = ColumnDataSource(data={"x": [], "y": [], "text": [], "color": []})
     outline_renderers = [
         fig.patches("xs", "ys", source=outline_source, fill_alpha=0, line_color="white", line_width=5),
-        fig.patches("xs", "ys", source=outline_source, fill_color="color", fill_alpha=0.06, line_color="color",
+        fig.patches("xs", "ys", source=outline_source, fill_color="color", fill_alpha="fill", line_color="color",
                     line_width=2.5),
         fig.text("x", "y", text="text", source=label_source, text_color="color", text_align="center",
                  text_baseline="bottom", y_offset=-4, text_font_size="13px", text_font_style="bold",
@@ -252,6 +252,28 @@ def build_embedding_page(state, shared=None):
         E = np.asarray(adata.obsm[view["key"]])
         return E[:, [int(comp_x.value) - 1, int(comp_y.value) - 1]].astype(np.float64)
 
+    #: in the frame: the cells drawn now (the sample picked), or None for every cell
+    framed_cells = {"get": lambda: None}
+
+    def frame_2d(xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The 2-D view's corners: around the cells drawn (one sample, or all), leaving out
+        the outermost 0.5% on each side, so a few far-out cells don't shrink the rest."""
+        cells = framed_cells["get"]()
+        pts = xy if cells is None else xy[cells]
+        pts = pts[np.isfinite(pts).all(axis=1)]
+        if not len(pts):
+            return np.zeros(2), np.ones(2)
+        lo, hi = np.percentile(pts, 0.5, axis=0), np.percentile(pts, 99.5, axis=0)
+        pad = (hi - lo) * 0.05 + 1e-9
+        return lo - pad, hi + pad
+
+    def refit_2d():
+        """Frames the 2-D view on the cells drawn now (after the sample changed)."""
+        if view["key"] is None or is3d():
+            return
+        lo, hi = frame_2d(projected())
+        bounds.data = {"x": [float(lo[0]), float(hi[0])], "y": [float(lo[1]), float(hi[1])]}
+
     def draw_positions():
         key = view["key"]
         if key is None:
@@ -268,13 +290,7 @@ def build_embedding_page(state, shared=None):
             view["points3"] = None
             xy = projected()
             e = (zeros, zeros, zeros)
-            finite = np.isfinite(xy).all(axis=1)
-            if finite.any():
-                lo, hi = xy[finite].min(axis=0), xy[finite].max(axis=0)
-                pad = (hi - lo) * 0.03 + 1e-9
-                lo, hi = lo - pad, hi + pad
-            else:
-                lo, hi = np.zeros(2), np.ones(2)
+            lo, hi = frame_2d(xy)
         colors, hover_cols, meta, _ = controls.render()
         source.data = {"x": xy[:, 0].astype(np.float32), "y": xy[:, 1].astype(np.float32),
                        "e0": e[0], "e1": e[1], "e2": e[2], "fill_color": tool_colors(colors),
@@ -833,6 +849,8 @@ def build_embedding_page(state, shared=None):
         header_items.append(save_status)
     header_items.insert(0, pn.Row(*header_row, sizing_mode="stretch_width", margin=0))
     if shared is not None:
+        framed_cells["get"] = shared_cells
+
         def show_sample():
             """Draws only the sample picked in the frame (all of them: every cell), less erased cells."""
             cells = shared_cells()
@@ -842,6 +860,7 @@ def build_embedding_page(state, shared=None):
                 mask = np.zeros(n, dtype=bool)
                 mask[cells] = True
                 shown_cells.booleans = mask.tolist()
+            refit_2d()
             canvas_tools.show_export_box()
 
         def on_erase():
@@ -852,10 +871,31 @@ def build_embedding_page(state, shared=None):
 
         state.erase_listeners.append(on_erase)
 
+        async def ensure_pca():
+            """The view opens on a PCA: computed (all cells) the first time it's shown if the
+            file has none."""
+            if embeddings.pca_key(adata) is not None:
+                return
+            gene_filter = state.gene_filter.value
+            try:
+                async with busy.show("Computing a PCA...", f"{n:,} cells, {gene_filter.describe()}"):
+                    key = await asyncio.to_thread(embeddings.compute_pca, ds, report=busy.step,
+                                                  gene_filter=gene_filter)
+                    await busy.step_now("Drawing it")
+                    refresh_embedding_options(select=key)
+            except Exception as exc:
+                print_exception()
+                compute_status.object = f"<b>PCA failed:</b> {html.escape(str(exc))}"
+
+        first_shown = {"done": False}
+
         def set_active(active: bool):
             """The frame switched to (True) or away from this view."""
             activity["active"] = active
-            if active:
+            if active and not first_shown["done"]:
+                first_shown["done"] = True
+                if embeddings.pca_key(adata) is None:
+                    pn.state.execute(ensure_pca)
                 with pn.io.hold():
                     show_sample()
                     if activity["stale"]:
@@ -906,7 +946,8 @@ class _SelectionsPanel:
         self.store.listeners.append(self._changed)
         # (Regions are drawn with the tool column's Lasso / Polygon: canvas_tools.)
         self.layers = LayerList(
-            on_action=self._on_layer, actions=["?Merge", "Delete"], multi_actions=["Delete"], margin=(4, 4),
+            on_action=self._on_layer, actions=["?Merge", "Delete", "Delete its cells"],
+            multi_actions=["Delete", "Delete its cells"], margin=(4, 4),
             empty_text="No regions on this embedding yet: draw one with the Lasso or Polygon tool (left), "
                        "in 2-D or 3-D.")
         self.only_selected = pn.widgets.Checkbox(name="Gray out cells outside the regions", value=False,
@@ -959,6 +1000,7 @@ class _SelectionsPanel:
         """Outlines each region's cells (those drawn: the sample shown) where they're drawn now
         (any components, 2-D or the 3-D view's current angle), named above its largest part."""
         self._outlines = []
+        cut = set()
         here = self.here()
         if self.show_outlines.value and here.items:
             xy = self.projected()
@@ -967,19 +1009,22 @@ class _SelectionsPanel:
                 if not r.visible:
                     continue
                 cells = r.cells if shown is None else np.intersect1d(r.cells, shown, assume_unique=True)
-                lines = embeddings.cell_outlines(xy, cells)
+                lines = embeddings.cell_outlines(xy, cells, fill_holes=not r.holes)
                 if lines:
                     self._outlines.append((r.name, r.color, [(line[:, 0], line[:, 1]) for line in lines]))
-        xs, ys, colors, labels = [], [], [], {"x": [], "y": [], "text": [], "color": []}
+                    if r.holes:
+                        cut.add(r.name)
+        xs, ys, colors, fills, labels = [], [], [], [], {"x": [], "y": [], "text": [], "color": []}
         for name, color, polygons in self._outlines:
             for pxs, pys in polygons:
-                xs.append(pxs), ys.append(pys), colors.append(color)
+                # A region with holes isn't tinted: a tinted hole would look filled.
+                xs.append(pxs), ys.append(pys), colors.append(color), fills.append(0.0 if name in cut else 0.06)
             pxs, pys = max(polygons, key=lambda p: np.ptp(p[0]) * np.ptp(p[1]))
             labels["x"].append(float((pxs.min() + pxs.max()) / 2))
             labels["y"].append(float(pys.max()))
             labels["text"].append(name)
             labels["color"].append(color)
-        set_outline_data((self.outline_source, {"xs": xs, "ys": ys, "color": colors}),
+        set_outline_data((self.outline_source, {"xs": xs, "ys": ys, "color": colors, "fill": fills}),
                          (self.label_source, labels))
 
     def figure_regions(self) -> list[tuple[str, str, list]]:
@@ -1037,6 +1082,10 @@ class _SelectionsPanel:
             store.items = [r for r in store.items if r.name not in gone]
             store._changed("delete regions")
             self.status.object = f"Deleted {len(gone)} region{'s' if len(gone) != 1 else ''}."
+        elif action == "Delete its cells":
+            delete = getattr(self, "delete_cells", None)  # set by the view's canvas_tools
+            if delete is not None and ids:
+                self.status.object = delete(ids)
         elif action == "Merge":
             try:
                 merged = store.merge(ids)

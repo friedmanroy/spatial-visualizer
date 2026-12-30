@@ -1036,9 +1036,19 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         if sample_id == ALL_SAMPLES:
             y0 -= dataset.sample_grid().band  # the name band above the first row
         mx, my = (x1 - x0) * 0.05 or 1.0, (y1 - y0) * 0.05 or 1.0
-        fig.x_range.update(start=float(x0 - mx), end=float(x1 + mx))
+        x0, x1, y0, y1 = x0 - mx, x1 + mx, y0 - my, y1 + my
+        # Widened to the canvas's shape, as the first view is (match_aspect): set as they
+        # are, the box's own shape would stretch the cells.
+        w, h = fig.inner_width, fig.inner_height
+        if w and h:
+            aspect = w / h
+            cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+            half_w = max(x1 - x0, (y1 - y0) * aspect) / 2
+            half_h = max(y1 - y0, (x1 - x0) / aspect) / 2
+            x0, x1, y0, y1 = cx - half_w, cx + half_w, cy - half_h, cy + half_h
+        fig.x_range.update(start=float(x0), end=float(x1))
         # The y axis points down (y_range.flipped): its range runs from the bottom up.
-        fig.y_range.update(start=float(y1 + my), end=float(y0 - my))
+        fig.y_range.update(start=float(y1), end=float(y0))
 
     def refit_grid() -> bool:
         """Lays all samples out in as many columns as suit the plot's shape; whether
@@ -1287,7 +1297,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         canvas_tools.figure_extras(spec)
         add_coloring(spec, controls, dataset, codes)
         if regions_panel.show_outlines.value:
-            spec.regions = [(r.name, r.color, r.polygons)
+            spec.regions = [(r.name, r.color, regions_mod.drawn_outlines(r))
                             for r in regions_panel.regions.in_sample(sample_select.value) if r.polygons and r.visible]
         if len(bg_source.data["image"]):
             img = np.ascontiguousarray(bg_source.data["image"][0])

@@ -130,6 +130,10 @@ class RegionsPanel:
                                   line_color="white", line_width=5)
         self._outlines = fig.patches("xs", "ys", source=self._outline_source, fill_color="color",
                                      fill_alpha=0.08, line_color="color", line_width=2.5)
+        # Regions with parts cut out: the edges of what's left (holes too), as lines; not editable.
+        self._cut_source = ColumnDataSource({"xs": [], "ys": [], "color": []})
+        self._cut_halos = fig.multi_line("xs", "ys", source=self._cut_source, line_color="white", line_width=5)
+        self._cut_lines = fig.multi_line("xs", "ys", source=self._cut_source, line_color="color", line_width=2.5)
         self._labels = fig.text("x", "y", text="name", source=self._label_source, text_color="color",
                                 text_font_size="13px", text_font_style="bold", text_align="center",
                                 text_baseline="middle", text_outline_color="white")
@@ -175,8 +179,8 @@ class RegionsPanel:
         )
         self.list_box = pn.Column(sizing_mode="stretch_width", margin=(4, 0))
         self.layers = LayerList(
-            on_action=self._on_layer, actions=["Color by its top genes", "?Merge", "Delete"],
-            multi_actions=["Delete"], margin=(4, 4),
+            on_action=self._on_layer, actions=["Color by its top genes", "?Merge", "Delete", "Delete its cells"],
+            multi_actions=["Delete", "Delete its cells"], margin=(4, 4),
             empty_text="No regions yet: draw one with the Lasso, Polygon or Wand tool (left).")
         self.only_regions = pn.widgets.Checkbox(name="Gray out cells outside the regions", value=False,
                                                 margin=(6, 5, 2, 5))
@@ -270,10 +274,16 @@ class RegionsPanel:
         xs, ys, colors = [], [], []
         lx, ly, names, label_colors = [], [], [], []
         rows = []
+        cut = {"xs": [], "ys": [], "color": []}
         for r in here:
-            for i, (pxs, pys) in enumerate(r.polygons):
-                xs.append(np.asarray(pxs)), ys.append(np.asarray(pys)), colors.append(r.color)
-                rows.append((r.name, i))
+            if r.holes:
+                for rxs, rys in regions_mod.shape_rings(r):
+                    cut["xs"].append(list(rxs) + [rxs[0]]), cut["ys"].append(list(rys) + [rys[0]])
+                    cut["color"].append(r.color)
+            else:
+                for i, (pxs, pys) in enumerate(r.polygons):
+                    xs.append(np.asarray(pxs)), ys.append(np.asarray(pys)), colors.append(r.color)
+                    rows.append((r.name, i))
             # Name at the middle of the region's largest polygon.
             pxs, pys = max(r.polygons, key=lambda p: np.ptp(p[0]) * np.ptp(p[1]))
             lx.append(float(np.mean([min(pxs), max(pxs)]))), ly.append(float(np.mean([min(pys), max(pys)])))
@@ -281,6 +291,7 @@ class RegionsPanel:
         self._rows = rows
         set_outline_data((self._outline_source, {"xs": xs, "ys": ys, "color": colors,
                                                   "row": list(range(len(xs)))}),
+                         (self._cut_source, cut),
                          (self._label_source, {"x": lx, "y": ly, "name": names, "color": label_colors}))
 
         self.layers.items = [
@@ -380,6 +391,10 @@ class RegionsPanel:
             regions.items = [r for r in regions.items if r.name not in gone]
             regions._changed("delete regions")
             self.status.object = f"Deleted {len(gone)} region{'s' if len(gone) != 1 else ''}."
+        elif action == "Delete its cells":
+            delete = getattr(self, "delete_cells", None)  # set by the view's canvas_tools
+            if delete is not None and ids:
+                self.status.object = delete(ids)
         elif action == "Merge":
             try:
                 merged = regions.merge(ids)
@@ -479,7 +494,8 @@ class RegionsPanel:
                               else f"<b>{html.escape(region.name)}</b> has no cells yet - draw around some cells.")
 
     def _on_show_outlines(self, event):
-        self._outlines.visible = self._halos.visible = self._labels.visible = event.new
+        for renderer in (self._outlines, self._halos, self._labels, self._cut_halos, self._cut_lines):
+            renderer.visible = event.new
 
     def _on_save(self, event):
         col = self.field_name

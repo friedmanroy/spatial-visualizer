@@ -898,11 +898,11 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
                 print_exception()
                 open_status.object = f"**Cell typing failed:** {exc}"
                 return
-        if not ds.is_spatial and not any("umap" in k.lower() for k in embeddings.embedding_keys(ds.adata)):
-            # Single-cell data opens on a UMAP: made now if the file has none.
+        if not ds.is_spatial and embeddings.pca_key(ds.adata) is None:
+            # Single-cell data opens on a PCA: made now if the file has none.
             try:
-                async with busy.show("Computing a UMAP...", f"{ds.adata.n_obs:,} cells, {gene_filter.describe()}"):
-                    await asyncio.to_thread(embeddings.compute_umap, ds, report=busy.step,
+                async with busy.show("Computing a PCA...", f"{ds.adata.n_obs:,} cells, {gene_filter.describe()}"):
+                    await asyncio.to_thread(embeddings.compute_pca, ds, report=busy.step,
                                             gene_filter=gene_filter)
             except Exception:  # nice to have: other embeddings can still be shown or computed
                 print_exception()

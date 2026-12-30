@@ -65,9 +65,18 @@ def embedding_keys(adata) -> list[str]:
     return out
 
 
+def pca_key(adata) -> str | None:
+    """The file's PCA of all cells (the shortest obsm key with "pca" in it whose first cell
+    rows are all numbers), or None."""
+    for key in sorted((k for k in embedding_keys(adata) if "pca" in k.lower()), key=len):
+        if np.isfinite(np.asarray(adata.obsm[key])[:, 0]).all():
+            return key
+    return None
+
+
 def default_key(keys: list[str]) -> str | None:
-    """The embedding to open on: a UMAP, else t-SNE, else PCA, else the first."""
-    for wanted in ("umap", "tsne", "pca"):
+    """The embedding to open on: a PCA, else a UMAP, else t-SNE, else the first."""
+    for wanted in ("pca", "umap", "tsne"):
         found = [k for k in keys if wanted in k.lower()]
         if found:
             return min(found, key=len)
@@ -186,11 +195,13 @@ def compute_tsne(dataset, n_components: int = N_COMPONENTS, report=_no_report, g
     return key
 
 
-def cell_outlines(xy: np.ndarray, cells: np.ndarray, grid: int = OUTLINE_GRID) -> list[np.ndarray]:
+def cell_outlines(xy: np.ndarray, cells: np.ndarray, grid: int = OUTLINE_GRID,
+                  fill_holes: bool = True) -> list[np.ndarray]:
     """Closed outlines ((k, 2) arrays) around where `cells` lie among all the points `xy`
     (n, 2), as drawn: the cells are binned on a grid (`grid` bins along the longer side of
     all the points' extent, coarser for sparse cells), gaps and holes closed and the edge smoothed, and clumps holding only a
-    few strays left out. Several outlines if the cells lie in separate places."""
+    few strays left out. Several outlines if the cells lie in separate places. `fill_holes`:
+    False keeps the holes (a region with parts cut out), as outlines of their own."""
     finite = np.isfinite(xy).all(axis=1)
     pts = xy[cells]
     pts = pts[np.isfinite(pts).all(axis=1)]
@@ -207,7 +218,9 @@ def cell_outlines(xy: np.ndarray, cells: np.ndarray, grid: int = OUTLINE_GRID) -
     ij = np.clip(((pts - origin) / step).astype(int), 0, [nx - 1, ny - 1])
     counts = np.zeros((ny, nx))
     np.add.at(counts, (ij[:, 1], ij[:, 0]), 1)
-    mask = ndimage.binary_fill_holes(ndimage.binary_closing(counts > 0, iterations=2) | (counts > 0))
+    mask = ndimage.binary_closing(counts > 0, iterations=2) | (counts > 0)
+    if fill_holes:
+        mask = ndimage.binary_fill_holes(mask)
     labels, k = ndimage.label(mask)
     if k > 1:  # leave out clumps of a few strays
         per_clump = ndimage.sum(counts, labels, index=np.arange(1, k + 1))

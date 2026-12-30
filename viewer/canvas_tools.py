@@ -10,6 +10,7 @@ active tool means with it: draw, grow or cut a region, erase the cells inside, a
 from __future__ import annotations
 
 import html
+from typing import Callable
 
 import numpy as np
 import panel as pn
@@ -76,6 +77,8 @@ class CanvasTools:
         self.ctx = ctx
         fig = self.fig = ctx.fig
         self.state, self.dataset, self.history = ctx.state, ctx.dataset, ctx.history
+        if getattr(ctx, "panel", None) is not None:  # the Regions panel's "Delete its cells"
+            ctx.panel.delete_cells = self.delete_region_cells
         fig.toolbar_location = None  # the frame's tool column replaces Bokeh's toolbar
         self.pan = fig.select_one(PanTool)
         self.box_zoom = fig.select_one(BoxZoomTool)
@@ -94,6 +97,9 @@ class CanvasTools:
         fig.add_tools(self.poly_select, self.box_select)
         # Bokeh finishes a polygon on Enter or a long press; a double-click finishes it too.
         fig.js_on_event(DoubleTap, CustomJS(args={"poly": self.poly_select}, code=_POLY_DOUBLE_JS))
+        #: (shift, alt) held as the last stroke or click began (set by the frame from shortcuts.Keys)
+        self.modifiers: Callable[[], tuple[bool, bool]] = lambda: (False, False)
+        self._tap_mods = None  # the modifiers of the click being handled
         self.mode = None  # what an outline drawn now means: "region", "erase"
         self.highlight = None  # (field, value, mask over all obs): the field-select tool's pick
         fig.on_event(SelectionGeometry, self._on_geometry)
@@ -136,11 +142,12 @@ class CanvasTools:
     def region_tools(self) -> list[Tool]:
         return [
             Tool("lasso", "Lasso", ICONS["lasso"],
-                 "Drag around cells: a new region, or add to / subtract from one (options above)",
+                 "Drag around cells: a new region, or add to (Shift) / take out of (Alt) the selected one",
                  lambda: self._draw(self.lasso, "region"), options=[self.region_mode, self.target],
                  group_start=True),
             Tool("polygon", "Polygon", ICONS["polygon"],
-                 "Freeform: click each corner, double-click to finish. Shapes: drag a box",
+                 "Freeform: click each corner, double-click to finish. Shapes: drag a box. "
+                 "Shift adds to the selected region, Alt takes away from it",
                  self._use_polygon, options=[self.shape, self.sides, self.region_mode, self.target]),
         ]
 
@@ -229,8 +236,8 @@ class CanvasTools:
 
     def add_region_outline(self, xs, ys):
         ctx, panel = self.ctx, self.ctx.panel
-        mode = self.region_mode.value
-        to = self.target.value if mode != NEW else None
+        mode = self.region_mode_now()
+        to = self.target_name() if mode != NEW else None
         if mode != NEW and to is None:
             ctx.message("Draw a region first: there's none here to add to or subtract from.")
             return
@@ -242,8 +249,8 @@ class CanvasTools:
         panel.status.object = (f"{verb} <b>{html.escape(region.name)}</b>: {len(region.cells):,} cells."
                                if len(region.cells) else f"<b>{html.escape(region.name)}</b> has no cells yet.")
         panel.card.collapsed = False
-        if mode == NEW:  # keep drawing into it with Add, if wanted
-            self.refresh_targets()
+        if mode == NEW:  # keep drawing into it with Add (or Shift), if wanted
+            self._made(region.name)
 
     # -- field select -------------------------------------------------------------------
     def nearest(self, x: float, y: float) -> int | None:
@@ -259,7 +266,41 @@ class CanvasTools:
         span = max(np.ptp(xy[ok, 0]), np.ptp(xy[ok, 1])) or 1.0
         return int(rows[i]) if d2[i] <= (0.03 * span) ** 2 else None
 
+    def on_modifiers(self, shift: bool, alt: bool):
+        """Shift / Alt pressed or let go. Bokeh's polygon tool sends every corner clicked
+        with Alt held as a finished outline (it flips `continuous`): keep it from doing so."""
+        if self.poly_select.continuous != alt:
+            self.poly_select.continuous = alt
+
+    def region_mode_now(self, shift: bool | None = None, alt: bool | None = None) -> str:
+        """New / Add to / Subtract: Alt (Option) held takes away from the selected region,
+        Shift adds to it; otherwise what's picked in the options bar."""
+        if shift is None:
+            shift, alt = self.modifiers()
+        return SUBTRACT if alt else ADD if shift else self.region_mode.value
+
+    def target_name(self) -> str | None:
+        """The region added to or cut from: the one selected in the Regions list (the last
+        picked, if several), else the one in the options bar."""
+        names = [r.name for r in self.ctx.here()]
+        layers = getattr(self.ctx.panel, "layers", None)
+        picked = [n for n in (layers.selected if layers is not None else []) if n in names]
+        if picked:
+            return picked[-1]
+        return self.target.value if self.target.value in names else None
+
+    def _made(self, name: str):
+        """A region was just drawn: it's the one Shift / Alt work on from now."""
+        self.refresh_targets()
+        if name in (self.target.options or []):
+            self.target.value = name
+        layers = getattr(self.ctx.panel, "layers", None)
+        if layers is not None:
+            layers.selected = [name]
+
     def _on_tap(self, event):
+        mods = getattr(event, "modifiers", None) or {}
+        self._tap_mods = (bool(mods.get("shift")), bool(mods.get("alt")))
         tool = self.ctx.active_tool()
         if tool == "field":
             self.pick_field(event.x, event.y)
@@ -268,6 +309,10 @@ class CanvasTools:
 
     def on_tap(self, tool, x, y):
         """A click with another tool (subclasses)."""
+
+    def escape(self):
+        """The Esc shortcut: clears the field-select pick (subclasses clear more)."""
+        self.clear_highlight()
 
     def pick_field(self, x: float, y: float):
         row = self.nearest(x, y)
@@ -339,11 +384,33 @@ class CanvasTools:
         mask[rows] = True
         self.set_hidden(mask, f"erase {len(rows):,} cells")
 
-    def set_hidden(self, mask, label: str):
+    def set_hidden(self, mask, label: str, merge: object = None):
         before = None if self.dataset.hidden is None else self.dataset.hidden.copy()
         self._apply_hidden(mask)
         after = None if mask is None else mask.copy()
-        self.history.record(label, lambda: self._apply_hidden(before), lambda: self._apply_hidden(after))
+        self.history.record(label, lambda: self._apply_hidden(before), lambda: self._apply_hidden(after),
+                            merge=merge)
+
+    def delete_region_cells(self, names: list[str]) -> str:
+        """Erases the cells of the regions `names` and deletes the regions, as one undo step;
+        returns what was done, for the panel to say."""
+        regions = self.ctx.regions
+        chosen = [r for r in (regions.get(n) for n in names) if r is not None]
+        if not chosen:
+            return ""
+        rows = np.unique(np.concatenate([np.asarray(r.cells, dtype=np.int64) for r in chosen]))
+        step = object()  # joins the two changes into one undo step
+        # The regions go first: undoing puts them back (with their cells) after the cells.
+        gone = {r.name for r in chosen}
+        regions.items = [r for r in regions.items if r.name not in gone]
+        regions._changed("delete cells", merge=step)
+        if len(rows):
+            n = self.dataset.adata.n_obs
+            mask = np.zeros(n, dtype=bool) if self.dataset.hidden is None else self.dataset.hidden.copy()
+            mask[rows] = True
+            self.set_hidden(mask, f"delete {len(rows):,} cells", merge=step)
+        what = ", ".join(f"<b>{html.escape(r.name)}</b>" for r in chosen)
+        return f"Deleted {len(rows):,} cells and {what}. Edit → Undo brings them back."
 
     def _apply_hidden(self, mask):
         self.dataset.set_hidden(mask)
@@ -543,8 +610,9 @@ class SpatialTools(CanvasTools):
                  self._use_edit, deactivate=self._end_edit),
             self.field_tool(),
             Tool("wand", "Wand", ICONS["wand"],
-                 "Click a cell: the nearby cells with its value of the field shown become a new region",
-                 self._use_pan, options=[_label("Reach"), self.reach]),
+                 "Click a cell: the nearby cells with its value of the field shown become a region, or are "
+                 "added to (Shift) or taken out of (Alt) the selected one",
+                 self._use_wand, options=[self.region_mode, self.target, _label("Reach"), self.reach]),
             Tool("ruler", "Ruler", ICONS["ruler"], "Click two points to measure the distance between them",
                  self._use_pan, options=[self.ruler_note, self.ruler_clear], deactivate=self._end_ruler),
             Tool("text", "Text", ICONS["text"],
@@ -619,10 +687,29 @@ class SpatialTools(CanvasTools):
         if not outlines:
             ctx.message("Too few cells there to make a region.")
             return
-        region = ctx.regions.add_cells_region(sample, [(o[:, 0], o[:, 1]) for o in outlines], rows[picked_local])
-        ctx.panel.status.object = (f"Picked <b>{html.escape(region.name)}</b>: {len(region.cells):,} cells with "
-                                   f"{html.escape(name)} = {html.escape(str(value))}.")
+        polygons = [(o[:, 0], o[:, 1]) for o in outlines]
+        mode = self.region_mode_now(*(self._tap_mods or (None, None)))
+        what = f"{html.escape(name)} = {html.escape(str(value))}"
+        if mode == NEW:
+            region = ctx.regions.add_cells_region(sample, polygons, rows[picked_local])
+            ctx.panel.status.object = (f"Picked <b>{html.escape(region.name)}</b>: {len(region.cells):,} cells "
+                                       f"with {what}.")
+            self._made(region.name)
+        else:
+            to = self.target_name()
+            if to is None:
+                ctx.message("Draw a region first: there's none here to add to or subtract from.")
+                return
+            region = ctx.regions.add_cells(to, polygons, rows[picked_local], subtract=mode == SUBTRACT)
+            verb = "Took" if mode == SUBTRACT else "Added"
+            ctx.panel.status.object = (f"{verb} {len(picked_local):,} cells with {what} "
+                                       f"{'out of' if mode == SUBTRACT else 'to'} <b>{html.escape(to)}</b>: "
+                                       f"{len(region.cells):,} cells now.")
         ctx.panel.card.collapsed = False
+
+    def _use_wand(self):
+        self._use_pan()
+        self.refresh_targets()
 
     def measure(self, x: float, y: float):
         start = self.ruler_start.data
@@ -703,6 +790,11 @@ class SpatialTools(CanvasTools):
                     and abs(y - ly) <= 0.7 * size * uy):
                 return i
         return None
+
+    def escape(self):
+        super().escape()
+        self._select_text(None)
+        self.ruler_start.data = {"x": [], "y": []}
 
     def tap_text(self, x: float, y: float):
         """A click with the Text tool: select the label clicked on, or add one there."""

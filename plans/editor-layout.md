@@ -419,6 +419,26 @@ grey-out outside) stays below the list.
 
 ## Phase 6: keyboard shortcuts
 
+**Done.** Differences from the design below:
+- The editor is its own dialog, **File → Keyboard shortcuts…**, not a page inside Settings. It
+  lists every action in two columns. Choosing a key another action has takes it from that
+  action and says so; keys the browser keeps are refused. Only changes from the defaults are
+  saved (`settings.json`, `"shortcuts"`).
+- Extra defaults: R rotate (Single cell, 3-D), A edit outlines, = / - zoom in / out.
+- Every key goes to Python (no browser-side tool switching); the delay isn't noticeable.
+- **Shift / Alt while drawing.** With the lasso, polygon (all shapes) and wand, Shift adds to the
+  region selected in the Regions list and Alt / Option takes away from it, whatever the
+  New / Add / Subtract buttons say. The wand got Add to / Subtract buttons too.
+- **Taking away is exact.** A region keeps its shapes and the shapes cut out of it, and each cut
+  applies only to the shapes drawn before it, so a later Shift drawing can fill part of a cut
+  back in. Regions with cuts are outlined by tracing the resulting shape. Older saved regions
+  read as before.
+- **Overlapping parts join.** When parts of a spatial region overlap (after a Shift drawing, a
+  merge or an outline edit), they become one outline, traced on a fine grid; a gap they enclose
+  becomes a hole in it.
+- **Regions → ⋯ → Delete its cells** (one or several regions): erases the regions' cells and
+  deletes the regions, as one undo step.
+
 **`viewer/shortcuts.py`.**
 - A small `JSComponent` listening for key presses.
 - It ignores them while typing in an input.

@@ -77,6 +77,8 @@ class ToolColumn:
 
     def __init__(self, on_change: Callable[[Tool | None], None], on_undo, on_redo):
         self.on_change = on_change
+        #: a tool's keyboard shortcut, as written for people ("" if none), for its tooltip
+        self.key_for: Callable[[str], str] = lambda tool_id: ""
         self.tools: dict[str, Tool] = {}
         self.active: str | None = None
         self.buttons: dict[str, pn.widgets.Button] = {}
@@ -109,7 +111,8 @@ class ToolColumn:
             if t.group_start and items:
                 items.append(pn.pane.HTML("", height=1, width=30, margin=(4, 5),
                                           styles={"border-top": f"1px solid {themes.var('border')}"}))
-            b = self._button(t.icon, f"{t.label} - {t.hint}")
+            key = self.key_for(t.id)
+            b = self._button(t.icon, f"{t.label}{f' ({key})' if key else ''} - {t.hint}")
             b.on_click(lambda e, tid=t.id: self.select(tid))
             self.buttons[t.id] = b
             items.append(b)
@@ -156,39 +159,3 @@ class ToolColumn:
         self.redo_btn.disabled = can_redo is None
         self.undo_btn.description = f"Undo {can_undo} (Cmd/Ctrl+Z)" if can_undo else "Nothing to undo"
         self.redo_btn.description = f"Redo {can_redo} (Shift+Cmd/Ctrl+Z)" if can_redo else "Nothing to redo"
-
-
-_KEYS_ESM = r"""
-export function render({ model, el }) {
-  // Undo / redo from the keyboard, anywhere in the window but in a text box.
-  const onKey = (e) => {
-    if (!(e.metaKey || e.ctrlKey) || e.altKey || (e.key || '').toLowerCase() !== 'z') return;
-    const path = e.composedPath ? e.composedPath() : [e.target];
-    if (path.some((n) => n && n.tagName && (/^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName) || n.isContentEditable))) return;
-    e.preventDefault();
-    model.send_msg(e.shiftKey ? 'redo' : 'undo');
-  };
-  window.addEventListener('keydown', onKey, true);
-  model.on('remove', () => window.removeEventListener('keydown', onKey, true));
-}
-"""
-
-
-class UndoKeys(pn.custom.JSComponent):
-    """Listens for Cmd/Ctrl+Z (undo) and Shift+Cmd/Ctrl+Z (redo); draws nothing."""
-
-    _esm = _KEYS_ESM
-
-    def __init__(self, on_undo=None, on_redo=None, **params):
-        super().__init__(width=0, height=0, margin=0, **params)
-        self._on_undo, self._on_redo = on_undo, on_redo
-
-    def _handle_msg(self, msg):
-        fn = self._on_undo if msg == "undo" else self._on_redo
-        if fn is not None:
-            held(fn)()
-
-
-def preload() -> pn.viewable.Viewable:
-    """An idle UndoKeys for the page's first render (see dialog.preload)."""
-    return UndoKeys()

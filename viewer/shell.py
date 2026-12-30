@@ -25,7 +25,8 @@ from . import cache, themes, windows
 from .collapsible import Collapsible
 from .dialog import Dialog
 from . import session_log
-from .tools import ToolColumn, UndoKeys, held
+from .shortcuts import Keys, ShortcutsEditor, pretty
+from .tools import ToolColumn, held
 from .state import ALL_SAMPLES
 from .version import APP_NAME_AND_VERSION, print_exception
 
@@ -114,6 +115,11 @@ class _Frame:
         self._color_listeners = []
         # The tool column: each view's tools, and the one last picked in each.
         self.toolcol = ToolColumn(self._on_tool, self._undo, self._redo)
+        self.keys = Keys(self._on_key)
+        self.toolcol.key_for = lambda tool_id: next(
+            (pretty(c) for c, a in self.keys.keymap.items() if a == f"tool:{tool_id}"), "")
+        if self.has_spatial:
+            self._hook_keys(parts.canvas_tools)
         self._last_tool = {}
         self.tool_options = pn.Row(margin=0, styles={"flex-wrap": "nowrap"})
         self.tool_name = pn.pane.HTML("", margin=(0, 6, 0, 10), styles={"white-space": "nowrap", "font-size": "13px"})
@@ -219,7 +225,11 @@ class _Frame:
                         *([parts.save_figure_status] if self.has_spatial else []),
                         *([main.save_h5ad_status] if main.save_h5ad_status is not None else []),
                         height=28, sizing_mode="stretch_width", margin=0, styles=_STATUS_STYLES)
-        keys = UndoKeys(self._undo, self._redo)
+        keys = self.keys
+        self._pan_return = None  # the tool to go back to when the temporary-pan key is let go
+        editor = ShortcutsEditor(keys)
+        self.dialogs["shortcuts"] = Dialog("Keyboard shortcuts", editor.layout, width=760)
+        self.dialogs["shortcuts"].box.param.watch(lambda e: e.new or editor.closed(), "open")
         self.layout = pn.Column(
             self._menu_bar(), self.options, self.tool_bar, self.editor, status, keys, *(d.layout for d in self.dialogs.values()),
             sizing_mode="stretch_both", margin=0,
@@ -261,6 +271,13 @@ class _Frame:
                 self.toolcol.refresh_blocked()
 
         self.sc.tool_hooks.update(select=select, refresh=refresh)
+        self._hook_keys(self.sc.canvas_tools)
+
+    def _hook_keys(self, canvas):
+        """Shift / Alt (held while drawing) reach the view's tools."""
+        canvas.modifiers = lambda: (self.keys.shift, self.keys.alt)
+        if canvas.on_modifiers not in self.keys.mod_listeners:
+            self.keys.mod_listeners.append(canvas.on_modifiers)
 
     def _make_sc_panels(self):
         sc = self.sc
@@ -359,6 +376,53 @@ class _Frame:
         self.tool_hint.object = (f"<span style='font-size:12px'><b>{html.escape(tool.label)}</b>: "
                                  f"{html.escape(tool.hint)}</span>" if tool is not None else "")
 
+    def _on_key(self, action: str, phase: str):
+        """A keyboard shortcut (shortcuts.ACTIONS)."""
+        canvas, _ = self._view_tools()
+        if action == "temp_pan":
+            if phase == "down" and self.toolcol.active not in (None, "pan") and "pan" in self.toolcol.tools:
+                self._pan_return = self.toolcol.active
+                self.toolcol.select("pan")
+            elif phase == "up" and self._pan_return is not None:
+                back, self._pan_return = self._pan_return, None
+                if self.toolcol.active == "pan":
+                    self.toolcol.select(back)
+            return
+        if phase != "down":
+            return
+        if action.startswith("tool:"):
+            tool = action.split(":", 1)[1]
+            if tool in self.toolcol.tools:
+                self.toolcol.select(tool)
+            else:
+                self._say(f"There's no {tool} tool in the {self.view} view.")
+        elif action in ("brush_smaller", "brush_bigger"):
+            brush = getattr(canvas, "brush_size", None)
+            if brush is not None:
+                step = brush.step or 2
+                brush.value = int(min(brush.end, max(brush.start, brush.value + (step if action == "brush_bigger"
+                                                                                 else -step))))
+                self._say(f"Eraser brush: {brush.value} px.")
+        elif action in ("prev_sample", "next_sample"):
+            button = self.samples.prev_btn if action == "prev_sample" else self.samples.next_btn
+            button.clicks += 1
+        elif action == "undo":
+            self._undo()
+        elif action == "redo":
+            self._redo()
+        elif action == "reset_view":
+            if self.view == SPATIAL and self.has_spatial:
+                self.parts.fit_view(self.parts.sample_select.value)
+                if getattr(self, "_show_view_box", None) is not None:
+                    self._show_view_box()
+            elif self.sc is not None:
+                self.sc.reset_btn.clicks += 1
+        elif action in ("zoom_in", "zoom_out"):
+            if self.view == SPATIAL and self.has_spatial:
+                self._zoom(1 / ZOOM_STEP if action == "zoom_in" else ZOOM_STEP)
+        elif action == "escape" and canvas is not None:
+            canvas.escape()
+
     def _say(self, text: str):
         session_log.action(f"message: {text}")
         self.message.object = f"<span style='font-size:12px'>{html.escape(text)}</span>"
@@ -384,7 +448,8 @@ class _Frame:
         return {
             "File": ["Open file… (new window)", *(["Add samples…", "Rename samples…"] if sp else []), None,
                      "Save image…", *(["Save turntable video… (3D)"] if sc else []),
-                     *(["Export HTML…"] if sp else []), "Export .h5ad…", None, "Settings…"],
+                     *(["Export HTML…"] if sp else []), "Export .h5ad…", None, "Settings…",
+                     "Keyboard shortcuts…"],
             "Edit": ["Undo", "Redo"],
             "Gene sets": [*(["Cell type genes…"] if "Cell types" in d else []),
                           *(["Pathways…"] if "Pathways" in d else []), "Ligand–receptor pairs…"],
@@ -455,6 +520,8 @@ class _Frame:
             (parts if self.has_spatial else self.sc).save_h5ad_button.clicks += 1
         elif item == "Settings…":
             self.state.settings_dialog.show()
+        elif item == "Keyboard shortcuts…":
+            self.dialogs["shortcuts"].show()
         elif item == "Cell type genes…":
             self.dialogs["Cell types"].show()
         elif item == "Pathways…":

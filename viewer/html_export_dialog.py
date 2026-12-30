@@ -13,6 +13,7 @@ import re
 
 import panel as pn
 
+from . import regions as regions_mod
 from . import html_export
 from .color_controls import HINT_STYLE
 from .error_dialog import OVERLAY_STYLES_BASE
@@ -142,7 +143,7 @@ class HtmlExportDialog:
             max_megabytes=self.max_megabytes.value if by_size else None,
             fields=list(self.fields.value), pathways=list(self.pathway_select.value),
             drop_background_genes=self.drop_background.value,
-            regions=[(r.name, r.color, r.sample, r.polygons) for r in self.regions if r.visible]
+            regions=[(r.name, r.color, r.sample, regions_mod.drawn_outlines(r)) for r in self.regions if r.visible]
             if self.include_regions.value else [],
             crop=self.crop, texts=self.texts,
         )

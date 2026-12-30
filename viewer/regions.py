@@ -47,6 +47,143 @@ def field_name(adata, coords: str = SPATIAL) -> str:
     return name
 
 
+def geometry_mask(region, points: np.ndarray) -> np.ndarray:
+    """Which of `points` (n, 2) lie in the region's shape (spatial outlines): inside one of
+    its polygons and outside the holes cut out of that polygon."""
+    holes = [cells_in_polygon(points, xs, ys) for xs, ys in region.holes]
+    inside = np.zeros(len(points), dtype=bool)
+    for (xs, ys), cuts in zip(region.polygons, region.cut_lists()):
+        part = cells_in_polygon(points, xs, ys)
+        for h in cuts:
+            part &= ~holes[h]
+        inside |= part
+    return inside
+
+
+def _trace(inside_of, pts: np.ndarray, grid: int, blur: float) -> list[np.ndarray]:
+    """The edges of the area where `inside_of(points)` holds, as closed rings (n, 2), traced
+    on a grid over the extent of `pts`, `grid` steps along its longer side."""
+    import contourpy
+    from scipy import ndimage
+    lo, hi = pts.min(axis=0), pts.max(axis=0)
+    step = float(max(hi - lo)) / grid or 1.0
+    lo, hi = lo - 2 * step, hi + 2 * step
+    gx = np.arange(lo[0], hi[0] + step, step)
+    gy = np.arange(lo[1], hi[1] + step, step)
+    mx, my = np.meshgrid(gx, gy)
+    z = inside_of(np.column_stack([mx.ravel(), my.ravel()])).reshape(mx.shape).astype(float)
+    if blur:
+        z = ndimage.gaussian_filter(z, blur)
+    return [line for line in contourpy.contour_generator(x=gx, y=gy, z=z).lines(0.5) if len(line) >= 4]
+
+
+def shape_rings(region, grid: int = 480) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The edges of a region's shape once holes are cut out (spatial outlines), as closed
+    rings - outer edges and the edges of the holes alike - for drawing."""
+    pts = np.concatenate([np.column_stack([xs, ys]) for xs, ys in region.polygons]) if region.polygons \
+        else np.zeros((0, 2))
+    if len(pts) < 3:
+        return []
+    rings = _trace(lambda p: geometry_mask(region, p), pts, grid, 0.6)
+    return [tuple(simplify_outline(r[:, 0], r[:, 1])) for r in rings]
+
+
+#: overlapping parts of a region are joined by tracing their shape on a grid this fine
+_JOIN_GRID = 1000
+
+
+def join_overlaps(region) -> bool:
+    """Joins the parts of a spatial region that overlap into one outline each (holes inside
+    the joined shape become its own holes). Which cells are in doesn't change, beyond the
+    width of a grid step along the joined edges. True if any parts were joined."""
+    if region.coords != SPATIAL or len(region.polygons) < 2:
+        return False
+    cuts = region.cut_lists()
+    holes = region.holes
+
+    def part_mask(i, points):
+        xs, ys = region.polygons[i]
+        m = cells_in_polygon(points, xs, ys)
+        for h in cuts[i]:
+            m &= ~cells_in_polygon(points, *holes[h])
+        return m
+
+    # Which parts overlap: a shared point of a grid over each pair's common box.
+    n = len(region.polygons)
+    boxes = [(min(xs), max(xs), min(ys), max(ys)) for xs, ys in region.polygons]
+    parent = list(range(n))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            a, b = boxes[i], boxes[j]
+            x0, x1, y0, y1 = max(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), min(a[3], b[3])
+            if x0 > x1 or y0 > y1 or root(i) == root(j):
+                continue
+            step = max(a[1] - a[0], a[3] - a[2], b[1] - b[0], b[3] - b[2]) / _JOIN_GRID or 1.0
+            gx = np.arange(x0, x1 + step, step)
+            gy = np.arange(y0, y1 + step, step)
+            mx, my = np.meshgrid(gx, gy)
+            pts = np.column_stack([mx.ravel(), my.ravel()])
+            if (part_mask(i, pts) & part_mask(j, pts)).any():
+                parent[root(j)] = root(i)
+    groups: dict[int, list[int]] = {}
+    for i in range(n):
+        groups.setdefault(root(i), []).append(i)
+    joined = [g for g in groups.values() if len(g) > 1]
+    if not joined:
+        return False
+
+    polygons, new_cuts = [], []
+    for g in groups.values():
+        if len(g) == 1:
+            polygons.append(region.polygons[g[0]])
+            new_cuts.append(list(cuts[g[0]]))
+            continue
+        pts = np.concatenate([np.column_stack(region.polygons[i]) for i in g])
+
+        def inside(points, g=g):
+            m = np.zeros(len(points), dtype=bool)
+            for i in g:
+                m |= part_mask(i, points)
+            return m
+
+        rings = _trace(inside, pts, _JOIN_GRID, 0)
+        # A ring inside an odd number of the others is a hole in the joined shape.
+        firsts = np.array([r[0] for r in rings])
+        depth = np.zeros(len(rings), dtype=int)
+        for k, r in enumerate(rings):
+            inside_k = cells_in_polygon(firsts, r[:, 0], r[:, 1])
+            inside_k[k] = False
+            depth += inside_k
+        outer = [simplify_outline(r[:, 0], r[:, 1]) for r, d in zip(rings, depth) if d % 2 == 0]
+        inner = [simplify_outline(r[:, 0], r[:, 1]) for r, d in zip(rings, depth) if d % 2 == 1]
+        first_hole = len(region.holes)
+        region.holes.extend(inner)
+        for o in outer:
+            polygons.append(o)
+            new_cuts.append(list(range(first_hole, first_hole + len(inner))))
+    region.polygons = polygons
+    region.cuts = new_cuts
+    # Holes no part is cut by any more are dropped (and the others renumbered).
+    used = sorted({h for c in region.cuts for h in c})
+    renumber = {h: k for k, h in enumerate(used)}
+    region.holes = [region.holes[h] for h in used]
+    region.cuts = [[renumber[h] for h in c] for c in region.cuts]
+    return True
+
+
+def drawn_outlines(region) -> list:
+    """What to draw for a region (spatial): its polygons, or with parts cut out the edges of
+    what's left (shape_rings)."""
+    return [(list(xs), list(ys)) for xs, ys in shape_rings(region)] if region.holes else list(region.polygons)
+
+
 @dataclass
 class Region:
     name: str
@@ -58,17 +195,26 @@ class Region:
     coords: str = SPATIAL
     #: on an embedding, each polygon's projection (see project): {"comps": [...], "yaw", "pitch"}
     projections: list[dict] = field(default_factory=list)
-    #: outlines cut out of the region (the lasso's "subtract" mode), and on an embedding their projections
+    #: outlines cut out of the region (Subtract, or Alt), and on an embedding their projections
     holes: list[tuple[list[float], list[float]]] = field(default_factory=list)
     hole_projections: list[dict] = field(default_factory=list)
+    #: for each polygon, the holes cut out of it: those cut after it was drawn, so an area cut out
+    #: and drawn again is in. Missing (saved before this): every hole cuts every polygon.
+    cuts: list[list[int]] = field(default_factory=list)
     #: drawn (outline and grey-out) or hidden; still listed, exported and compared either way
     visible: bool = True
+
+    def cut_lists(self) -> list[list[int]]:
+        """`cuts`, one list per polygon (a missing one: cut by every hole, as saved before)."""
+        every = list(range(len(self.holes)))
+        return [list(self.cuts[i]) if i < len(self.cuts) else list(every) for i in range(len(self.polygons))]
 
     def to_json(self) -> dict:
         out = {"name": self.name, "sample": self.sample, "color": self.color,
                "polygons": [[list(map(float, xs)), list(map(float, ys))] for xs, ys in self.polygons]}
         if self.holes:
             out["holes"] = [[list(map(float, xs)), list(map(float, ys))] for xs, ys in self.holes]
+            out["cuts"] = [list(map(int, c)) for c in self.cut_lists()]
         if not self.visible:
             out["visible"] = False
         if self.coords != SPATIAL:
@@ -203,6 +349,7 @@ class Regions:
                             coords=coords, projections=list(saved.get("projections", [])),
                             holes=[(xs, ys) for xs, ys in saved.get("holes", [])],
                             hole_projections=list(saved.get("hole_projections", [])),
+                            cuts=[list(c) for c in saved.get("cuts", [])],
                             visible=bool(saved.get("visible", True)))
             try:
                 self._update_cells(region)
@@ -265,24 +412,82 @@ class Regions:
         new region if None. `subtract`: cuts it out of the region `to` instead (None if
         there's no such region)."""
         region = self.get(to) if to else None
+        outline = simplify_outline(xs, ys)
         if subtract:
             if region is None:
                 return None
-            region.holes.append(simplify_outline(xs, ys))
-            if region.coords != SPATIAL:
-                region.hole_projections.append(dict(projection or {}))
-            self._update_cells(region)
+            self._cut(region, [outline], projection)
+            if getattr(region, "picked", False):  # its cells are exact: those inside the cut go
+                region.cells = np.setdiff1d(region.cells, self._inside(region, [outline], projection))
+            else:
+                self._update_cells(region)
             self._changed()
             return region
         if region is None:
             region = Region(self._new_name(), sample, self._new_color(), coords=coords)
             self.items.append(region)
-        region.polygons.append(simplify_outline(xs, ys))
-        if region.coords != SPATIAL:
-            region.projections.append(dict(projection or {}))
-        self._update_cells(region)
+        self._grow(region, [outline], projection)
+        if getattr(region, "picked", False):
+            region.cells = np.union1d(region.cells, self._inside(region, [outline], projection))
+        else:
+            self._update_cells(region)
         self._changed()
         return region
+
+    def add_cells(self, name: str, polygons: list, cells: np.ndarray, subtract: bool = False,
+                  projection: dict | None = None) -> Region | None:
+        """Adds exactly `cells` (outlined by `polygons`) to the region `name`, or with
+        `subtract` takes them out of it: the wand's Add to / Subtract. The region's cells are
+        exact from then on (as a wand region's are)."""
+        region = self.get(name)
+        if region is None:
+            return None
+        outlines = [simplify_outline(xs, ys) for xs, ys in polygons]
+        cells = np.asarray(cells, dtype=np.int64)
+        if subtract:
+            self._cut(region, outlines, projection)
+            region.cells = np.setdiff1d(region.cells, cells)
+        else:
+            self._grow(region, outlines, projection)
+            region.cells = np.union1d(region.cells, cells)
+        region.picked = True
+        self._changed()
+        return region
+
+    def _grow(self, region: Region, outlines: list, projection: dict | None):
+        region.cuts = region.cut_lists()
+        for outline in outlines:
+            region.polygons.append(outline)
+            region.cuts.append([])
+            if region.coords != SPATIAL:
+                region.projections.append(dict(projection or {}))
+        join_overlaps(region)
+
+    def _cut(self, region: Region, outlines: list, projection: dict | None):
+        region.cuts = region.cut_lists()
+        for outline in outlines:
+            h = len(region.holes)
+            region.holes.append(outline)
+            if region.coords != SPATIAL:
+                region.hole_projections.append(dict(projection or {}))
+            for c in region.cuts:  # it cuts what's drawn so far, not what's drawn later
+                c.append(h)
+
+    def _inside(self, region: Region, outlines: list, projection: dict | None) -> np.ndarray:
+        """The obs rows inside any of `outlines` (drawn on the region's sample, or embedding)."""
+        if region.coords != SPATIAL:
+            xy = project(self.dataset.adata, region.coords, dict(projection or {}))
+            xy = np.where(np.isfinite(xy), xy, np.inf)
+            inside = np.zeros(len(xy), dtype=bool)
+            for xs, ys in outlines:
+                inside |= cells_in_polygon(xy, xs, ys)
+            return np.flatnonzero(inside)
+        idx = self.dataset.sample_indices(region.sample)
+        coords = self.dataset.sample_coords(region.sample)
+        inside = np.zeros(len(idx), dtype=bool)
+        for xs, ys in outlines:
+            inside |= cells_in_polygon(coords, xs, ys)
+        return idx[inside]
 
     def add_cells_region(self, sample: str, polygons: list, cells: np.ndarray, coords: str = SPATIAL,
                          projection: dict | None = None) -> Region:
@@ -308,7 +513,10 @@ class Regions:
         first = regions[0]
         if any((r.coords, r.sample) != (first.coords, first.sample) for r in regions[1:]):
             raise ValueError("Only regions drawn on the same sample (or embedding) can be merged.")
+        first.cuts = first.cut_lists()
         for r in regions[1:]:
+            offset = len(first.holes)
+            first.cuts += [[h + offset for h in c] for c in r.cut_lists()]
             first.polygons += r.polygons
             first.projections += r.projections
             first.holes += r.holes
@@ -316,6 +524,7 @@ class Regions:
             cells = r.cells
             first.cells = np.union1d(first.cells, cells)
         self.items = [r for r in self.items if r not in regions[1:]]
+        join_overlaps(first)
         if not any(getattr(r, "picked", False) for r in regions):
             self._update_cells(first)
         self._changed()
@@ -357,7 +566,7 @@ class Regions:
                 continue
             if keep is not None:
                 r.cells = np.intersect1d(r.cells, keep)
-        self._changed()
+        self._changed(record=False)
 
     # -- undo (history.py) ---------------------------------------------------------
     def snapshot(self):
@@ -380,7 +589,10 @@ class Regions:
         if not polygons:
             self.remove(name)
             return
+        if len(polygons) != len(region.polygons):  # (which outline is which isn't known)
+            region.cuts = []
         region.polygons = polygons
+        join_overlaps(region)
         self._update_cells(region)
         self._changed()
 
@@ -432,9 +644,13 @@ class Regions:
                     inside |= cells_in_polygon(np.where(np.isfinite(xy), xy, np.inf), xs, ys)
                 return inside
 
-            inside = inside_of(region.polygons, region.projections)
-            if region.holes:
-                inside &= ~inside_of(region.holes, region.hole_projections)
+            holes = [inside_of([h], [p]) for h, p in zip(region.holes, region.hole_projections)]
+            inside = np.zeros(adata.n_obs, dtype=bool)
+            for poly, proj, cuts in zip(region.polygons, region.projections, region.cut_lists()):
+                part = inside_of([poly], [proj])
+                for h in cuts:
+                    part &= ~holes[h]
+                inside |= part
             hidden = getattr(self.dataset, "hidden", None)
             if hidden is not None:
                 inside &= ~hidden
@@ -442,12 +658,7 @@ class Regions:
             return
         idx = self.dataset.sample_indices(region.sample)
         coords = self.dataset.sample_coords(region.sample)
-        inside = np.zeros(len(idx), dtype=bool)
-        for xs, ys in region.polygons:
-            inside |= cells_in_polygon(coords, xs, ys)
-        for xs, ys in region.holes:
-            inside &= ~cells_in_polygon(coords, xs, ys)
-        region.cells = idx[inside]
+        region.cells = idx[geometry_mask(region, coords)]
 
     def _new_name(self) -> str:
         while self.get(f"Region {self._next_number}") is not None:
@@ -465,12 +676,14 @@ class Regions:
                 return color
         return palette[len(self.items) % len(palette)]
 
-    def _changed(self, label: str = "region change"):
+    def _changed(self, label: str = "region change", merge: object = None, record: bool = True):
+        """`record`: False for changes that follow from others (cells found again after
+        cells were erased), which aren't undo steps of their own."""
         if self.history is not None:
             now = self.snapshot()
-            if not self.history.replaying:
+            if record and not self.history.replaying:
                 before = self._snap
-                self.history.record(label, lambda: self.restore(before), lambda: self.restore(now))
+                self.history.record(label, lambda: self.restore(before), lambda: self.restore(now), merge=merge)
             self._snap = now
         cache = self.dataset.color_cache
         if cache is not None:
