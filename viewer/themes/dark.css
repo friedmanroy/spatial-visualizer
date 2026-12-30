@@ -34,3 +34,7 @@
 .bk-tab.bk-active {
   color: var(--sv-text);
 }
+
+/* Compact buttons, so the menu, options and tool bars fit at standard window sizes. */
+.bk-btn { padding: 3px 8px; }
+.bk-btn-group > .bk-btn { padding: 3px 7px; }

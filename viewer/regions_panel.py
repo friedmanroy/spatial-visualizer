@@ -13,6 +13,7 @@ import panel as pn
 from bokeh.events import SelectionGeometry
 from bokeh.models import ColumnDataSource, CustomJS, LassoSelectTool, PanTool, PolyEditTool
 
+from .layer_list import LayerList
 from .tooltips import with_tooltip
 from .collapsible import Collapsible
 from . import de
@@ -120,7 +121,8 @@ class RegionsPanel:
         fig.add_tools(self.lasso)
         self._pan = fig.select_one(PanTool)
         self._fig = fig
-        fig.on_event(SelectionGeometry, self._on_lasso)
+        # Drawing is done with the tool column's tools (canvas_tools), which add the outlines.
+        self.editing = False  # the Edit outlines tool is active
         self._outline_source = ColumnDataSource({"xs": [], "ys": [], "color": [], "row": []})
         self._label_source = ColumnDataSource({"x": [], "y": [], "name": [], "color": []})
         # A white halo under each colored outline, so it shows on cells of its own color too.
@@ -172,6 +174,10 @@ class RegionsPanel:
                         "separate patches of the same tissue type.",
         )
         self.list_box = pn.Column(sizing_mode="stretch_width", margin=(4, 0))
+        self.layers = LayerList(
+            on_action=self._on_layer, actions=["Color by its top genes", "?Merge", "Delete"],
+            multi_actions=["Delete"], margin=(4, 4),
+            empty_text="No regions yet: draw one with the Lasso, Polygon or Wand tool (left).")
         self.only_regions = pn.widgets.Checkbox(name="Gray out cells outside the regions", value=False,
                                                 margin=(6, 5, 2, 5))
         self.show_outlines = pn.widgets.Checkbox(name="Show region outlines", value=True, margin=(2, 5))
@@ -220,7 +226,7 @@ class RegionsPanel:
         # Set to region A vs region B once, when the second region appears (a later choice stays).
         self._compared_first_two = False
         self.card = Collapsible(
-            draw_row, edit_row, self.lasso_target, self.empty_hint, self.list_box,
+            self.layers,
             self.only_regions, self.show_outlines,
             pn.Row(self.save_btn, self.clear_btn, sizing_mode="stretch_width", margin=0),
             self.status,
@@ -260,7 +266,7 @@ class RegionsPanel:
     def refresh(self):
         """Redraws the outlines and the list for the sample shown."""
         sample = self.get_sample()
-        here = self.regions.in_sample(sample)
+        here = [r for r in self.regions.in_sample(sample) if r.visible]
         xs, ys, colors = [], [], []
         lx, ly, names, label_colors = [], [], [], []
         rows = []
@@ -277,18 +283,14 @@ class RegionsPanel:
                                                   "row": list(range(len(xs)))}),
                          (self._label_source, {"x": lx, "y": ly, "name": names, "color": label_colors}))
 
-        self.list_box[:] = [self._region_row(r) for r in self.regions.items]
+        self.layers.items = [
+            {"id": r.name, "name": r.name, "color": r.color, "visible": r.visible, "current": r.sample == sample,
+             "note": f"{len(r.cells):,} cells" + ("" if r.sample == sample else f" · {r.sample}")}
+            for r in self.regions.items]
+        self.layers.selected = [n for n in self.layers.selected if self.regions.get(n) is not None]
         has = bool(self.regions.items)
-        self.empty_hint.visible = not has
         for w in (self.only_regions, self.show_outlines, self.save_btn, self.clear_btn):
             w.disabled = not has
-        self.edit_toggle.disabled = not here
-        if not here and self.edit_toggle.value:
-            self.edit_toggle.value = False
-        options = [_NEW_REGION] + [f"Add to {r.name}" for r in here]
-        keep = self.lasso_target.value if self.lasso_target.value in options else _NEW_REGION
-        self.lasso_target.options = options
-        self.lasso_target.value = keep
         names_all = self.regions.names()
         for w, default in ((self.region_a, 0), (self.region_b, 1)):
             current = w.value
@@ -361,6 +363,37 @@ class RegionsPanel:
             self.refresh()
             self.on_change()
 
+    def _on_layer(self, action: str, ids: list, value):
+        regions = self.regions
+        if action == "rename" and ids:
+            if not regions.rename(ids[0], value):
+                self.status.object = f"<b>{html.escape(str(value))}</b> is taken (or empty): name not changed."
+                self.refresh()
+        elif action == "color" and ids:
+            regions.set_color(ids[0], value)
+        elif action == "visible" and ids:
+            regions.set_visible(ids[0], bool(value))
+        elif action == "reorder":
+            regions.reorder(ids)
+        elif action == "Delete":
+            gone = set(ids)
+            regions.items = [r for r in regions.items if r.name not in gone]
+            regions._changed("delete regions")
+            self.status.object = f"Deleted {len(gone)} region{'s' if len(gone) != 1 else ''}."
+        elif action == "Merge":
+            try:
+                merged = regions.merge(ids)
+            except ValueError as exc:
+                self.status.object = html.escape(str(exc))
+                return
+            if merged is not None:
+                self.status.object = f"Merged into <b>{html.escape(merged.name)}</b>: {len(merged.cells):,} cells."
+        elif action == "Color by its top genes" and ids:
+            self._color_by_top_genes(ids[0])
+
+    def clear_vertices(self):
+        self._vertex_source.data = {"x": [], "y": []}
+
     def _on_draw_toggle(self, event):
         if event.new and self.edit_toggle.value:
             self.edit_toggle.value = False
@@ -385,7 +418,7 @@ class RegionsPanel:
 
     def _on_outline_edit(self, attr, old, new):
         """The browser changed the outlines (PolyEditTool): applied once the edits pause."""
-        if not self.edit_toggle.value:
+        if not self.editing:
             return
         doc = pn.state.curdoc
         if doc is None:

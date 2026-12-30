@@ -6,7 +6,9 @@ import weakref
 
 import panel as pn
 
-from . import alignment, cache, dialog, themes, windows
+from . import session_log
+from . import alignment, cache, canvas_tools, dialog, layer_list, themes
+from . import tools as tool_column
 from .alignment_page import build_alignment_page
 from .busy_overlay import BusyOverlay
 from .de_dialog import DEDialog
@@ -38,9 +40,6 @@ def _dispatch_error(exc: BaseException):
         print_exception(exc)
 
 
-#: the tab bar is made tall enough for the "Open another window" button placed in it
-#: (30 px high, 2 px from the top), so the button doesn't cross the bar's bottom line
-_TAB_BAR_CSS = ".bk-header { min-height: 36px; align-items: flex-end; }"
 
 
 def build() -> pn.viewable.Viewable:
@@ -65,44 +64,36 @@ def build() -> pn.viewable.Viewable:
     baseline = {}
 
     def show_viewer():
+        session_log.action("open viewer")
         if baseline:  # rebuilt (e.g. samples were added): the old tabs are let go
             for lst in listener_lists:
                 del lst[baseline[id(lst)]:]
         else:
             baseline.update({id(lst): len(lst) for lst in listener_lists})
         ds = state.spatial
+        state.history.clear()  # (undo steps of an earlier build point at its widgets)
+        canvas_tools.restore_hidden(ds)  # cells erased with the Eraser before
         if ds.is_spatial:
             # Before anything is drawn or any saved region is placed: they're in the aligned coordinates.
             alignment.restore_from_cache(ds)
             # Dialogs now; built up front, as the tabs were: they listen for changes made on the canvas.
             tools = {"Pathways": build_pathways_page(state), "Cell types": build_markers_page(state),
                      "Align image": build_alignment_page(state)}
-            # The cells on their embeddings too - unless the load page pooled them into hexagons,
-            # which stand in for them everywhere. Built the first time it's opened.
+            # The cells on their embeddings too (or the hexagons, when the load page pooled the
+            # spots into hexagons: they're the obs then). Not when hexagons are only built for
+            # the analysis: those stand in for the spots everywhere. Built the first time it's opened.
             single_cell = None
-            if ds.analysis_width is None and ds.pooled_from is None:
+            if ds.analysis_width is None:
                 single_cell = lambda shared: build_embedding_page(state, shared)  # noqa: E731
             root.sizing_mode = "stretch_both"
             root.styles = {"position": "relative"}
             root[:] = [build_shell(build_spatial_page(state), state, single_cell, tools)]
             return
-        # Single-cell data: no positions, so no Spatial or Align image tab.
-        tabs = pn.Tabs(
-            ("Single cell", build_embedding_page(state)), ("Pathways", build_pathways_page(state)),
-            ("Cell types", build_markers_page(state)),
-            sizing_mode="stretch_both", stylesheets=[_TAB_BAR_CSS],
-        )
-        # Top right, in the tabs' row (which has room to spare), on every tab.
-        window_btn, window_status = windows.new_window_controls(height=30, margin=(2, 8))
-        settings_btn = state.settings_dialog.button(height=30, margin=(2, 0))
-        corner = pn.Row(settings_btn, window_btn, margin=0,
-                        styles={"position": "absolute", "top": "0", "right": "0", "z-index": "10"})
-        window_status.styles = {**window_status.styles, "position": "absolute", "top": "34px", "right": "8px",
-                                "z-index": "10", "max-width": "420px", "background": themes.var("app-bg")}
+        # Single-cell data: no positions, so only the Single cell view, and no Align image.
+        tools = {"Pathways": build_pathways_page(state), "Cell types": build_markers_page(state)}
         root.sizing_mode = "stretch_both"
         root.styles = {"position": "relative"}
-        # (Single-cell data keeps its tabs until phase 1b makes Single cell a view of the canvas.)
-        root[:] = [tabs, corner, window_status]
+        root[:] = [build_shell(None, state, lambda shared: build_embedding_page(state, shared), tools)]
 
     state.rebuild_viewer = show_viewer
     landing = build_landing(state, on_ready=show_viewer)
@@ -117,5 +108,5 @@ def build() -> pn.viewable.Viewable:
         _error_handlers[pn.state.curdoc] = show_error
     pn.config.exception_handler = _dispatch_error
 
-    return pn.Column(root, dialog.preload(), state.de_dialog.layout, state.html_export.layout, state.settings_dialog.layout,
+    return pn.Column(root, dialog.preload(), layer_list.preload(), tool_column.preload(), state.de_dialog.layout, state.html_export.layout, state.settings_dialog.layout,
                      state.busy.layout, error_overlay, sizing_mode="stretch_both")

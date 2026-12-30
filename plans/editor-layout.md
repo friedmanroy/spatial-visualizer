@@ -198,7 +198,7 @@ later option.
 
 ## Phase 1b: one canvas, two views (Spatial, Single cell)
 
-**In progress, in steps that each leave the app working:**
+**Done, in steps that each left the app working:**
 1. **Done:** for spatial files, Single cell is a view of the frame. A Spatial | Single cell switch
    sits in the options bar, with the embedding picker, 2D/3D, components, Pan/Lasso/Rotate and
    Reset next to it. Both views color through the one Color by panel; only the view shown
@@ -212,8 +212,14 @@ later option.
    The Regions panel lists the regions on the embedding shown; Analysis → Differential
    expression compares the regions of the view shown. The .h5ad export writes one column per
    view: `regions` (spatial, unchanged) and `regions_<embedding>` for each embedding with regions.
-3. Single-cell files (no spatial coordinates) open in the frame too, with Spatial greyed out.
-4. Data pooled into hexagons gets a Single cell view of its hexagons.
+3. **Done:** single-cell files (no spatial coordinates) open in the frame too, with Spatial greyed
+   out in the switch. The Single cell view then owns the Color by controls, Leiden and cell
+   typing, and the .h5ad export; there's no Add/Rename samples, Export HTML or hexagon menu item.
+4. **Done (not yet checked in the browser):** data pooled into hexagons gets the Single cell
+   view as well.
+
+In both views, everything that can be a tool is one: Rotate (3-D only), Pan, Zoom, Lasso,
+Polygon, Field select, Export area and Eraser sit in the tool column, not in the options bar.
 
 The Single cell tab (`embedding_page.py`, about 1,100 lines) has its own figure, coloring,
 lasso, selections and DE. In this phase it **merges into the main canvas** as a second
@@ -318,6 +324,11 @@ out. Embeddings missing on load are offered through Tools → Compute embedding.
 
 ## Phase 3: layer panels (Regions, Samples)
 
+**Done.** `layer_list.LayerList` drives the spatial and Single cell Regions panels and a new
+Samples panel (`samples_panel.py`, shown when a file has more than one sample). Deleting a sample
+builds a new `Dataset` without it (`samples_panel.remove_samples`); the row menu opens upward
+when there's no room below it.
+
 **One custom component, `viewer/layer_list.py`** (Panel `JSComponent`; SortableJS-style
 dragging written by hand, no build step). Each row has:
 - a drag handle
@@ -352,6 +363,18 @@ grey-out outside) stays below the list.
 
 ## Phase 4: tool column, undo, and the simple tools
 
+**Done.** Differences from the design below:
+- The variants (lasso New / Add to / Subtract, polygon Freeform / Rectangle / Ellipse / N-gon,
+  eraser Lasso / Brush) are chosen in a **tool bar under the options bar**, which shows the
+  active tool's name and settings. It has a fixed height, so the canvas never shifts when tools
+  change. There's no flyout.
+- `history.History` keeps snapshots (about 50) rather than do/undo commands; `Regions` records a
+  step on every change once its `.history` is set. Undo/redo also sit at the foot of the tool
+  column and in the Edit menu.
+- Field select refuses continuous fields (one value would match a single cell).
+- Wand regions are saved as outlines, so after a reload they're rebuilt from the outline and can
+  hold a few more cells than when drawn.
+
 **Tool column.**
 - The Bokeh toolbar is hidden (`toolbar_location=None`). Buttons in the column set
   `fig.toolbar.active_drag` / `active_tap` / `active_scroll`.
@@ -379,6 +402,13 @@ grey-out outside) stays below the list.
 | Ruler | Drag draws a line with its length in µm (or pts). Lines stay until cleared; Alt-click removes one | medium |
 
 ## Phase 5: tools that change things
+
+**Done.** Differences from the table below:
+- The export area is drawn by dragging a box (`BoxSelectTool`), not edited with `BoxEditTool`,
+  which needed Shift+drag. In the Single cell view it's kept per embedding and 2D/3D.
+- Text labels and export boxes are drawn in Save image and the HTML export; the HTML export crops
+  to the export boxes when its crop option is on.
+- Not yet checked in the browser: cropping and labels in Save image and the HTML export.
 
 | Tool | How | Effort | Notes |
 |---|---|---|---|

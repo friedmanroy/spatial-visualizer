@@ -99,7 +99,12 @@ def build(dataset, pathways: dict, regions=None, regions_column: str | None = No
             uns[f"{col}_colors"] = [spec.colors[c] for c in categories]
     _rename_unsafe_columns(obs, uns)
     X = dataset.counts if dataset.counts is not None else adata.X
-    return ad.AnnData(X=X, obs=obs, var=adata.var.copy(), obsm=dict(adata.obsm), uns=uns)
+    out = ad.AnnData(X=X, obs=obs, var=adata.var.copy(), obsm=dict(adata.obsm), uns=uns)
+    hidden = getattr(dataset, "hidden", None)
+    if hidden is not None:  # cells erased on the canvas are left out
+        report(f"Leaving out the {int(hidden.sum()):,} erased cells")
+        out = out[~hidden].copy()
+    return out
 
 
 def _rename_unsafe_columns(obs: pd.DataFrame, uns: dict):

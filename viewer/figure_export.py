@@ -77,6 +77,12 @@ class FigureSpec:
     dark_expression: bool = True
     #: µm per unit of the coordinates, for a scale bar under the map; None: no scale bar
     um_per_unit: float | None = None
+    #: text labels placed on the canvas (the Text tool): (x, y, text, font size in px, color)
+    texts: list[tuple[float, float, str, float, str]] = field(default_factory=list)
+    #: measurements (the Ruler): (x0, y0, x1, y1, label)
+    rulers: list[tuple[float, float, float, float, str]] = field(default_factory=list)
+    #: the box is the export area (the Export area tool): saved exactly, not shrunk to the cells
+    exact: bool = False
 
 
 def unpack_colors(packed: np.ndarray) -> np.ndarray:
@@ -241,7 +247,7 @@ def _draw_scale_bar(ax, x0: float, width_units: float, um_per_unit: float, color
 
 def render(spec: FigureSpec, path: str, fmt: str):
     """Draws `spec` and saves it to `path` as `fmt` ("png", "pdf" or "jpeg")."""
-    fig, background, _ = _draw(spec)
+    fig, background, _ = _draw(spec, crop=not spec.exact)
     fig.savefig(path, format=fmt, dpi=DPI, bbox_inches="tight", pad_inches=0.1, facecolor=background)
 
 
@@ -281,6 +287,16 @@ def _draw(spec: FigureSpec, crop: bool = True):
             ax.add_collection(PolyCollection(_marker_vertices(layer), facecolors=rgba, edgecolors="none",
                                              linewidths=0, antialiaseds=False, zorder=1, rasterized=True))
         _draw_regions(ax, spec.regions, halo="white" if dark else "black", y_down=spec.y_down)
+        halo = "white" if dark else "black"
+        for rx0, ry0, rx1, ry1, label in spec.rulers:
+            ax.plot([rx0, rx1], [ry0, ry1], color=text_color, linewidth=1.6, zorder=6)
+            ax.annotate(label, ((rx0 + rx1) / 2, (ry0 + ry1) / 2), xytext=(0, 4), textcoords="offset points",
+                        ha="center", va="bottom", color=text_color, fontsize=FONT_SIZE, zorder=6)
+        for tx, ty, text, size, color in spec.texts:
+            # Sized as on screen relative to the map: the canvas's pixels scale to the figure's points.
+            ax.text(tx, ty, text, color=color, fontsize=max(4.0, float(size) * 0.75), ha="left", va="center",
+                    zorder=7, path_effects=[patheffects.withStroke(linewidth=2.5, foreground=halo)]
+                    if color.lower() in ("#000000", "#ffffff", "black", "white") else None)
 
         ax.set_xlim(x0, x1)
         ax.set_ylim(*((y1, y0) if spec.y_down else (y0, y1)))  # as in the viewer

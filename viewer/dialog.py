@@ -17,6 +17,8 @@ from typing import Callable
 import panel as pn
 import param
 
+from . import session_log
+
 #: the lowest z-index a dialog gets (the DE dialog is at 99990, Settings 99980)
 _Z_BASE = 99900
 
@@ -185,6 +187,9 @@ class Dialog:
             self.body[:] = [build()]
         if self._on_open is not None:
             self._on_open()
+        title = self.box.title
+        session_log.action(f"dialog: {title}")
+        session_log.watch_widgets(self.body, f"dialog {title}")
 
     def hide(self):
         self.box.open = False

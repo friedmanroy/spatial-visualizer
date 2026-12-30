@@ -107,6 +107,14 @@ class ColorCache:
         self.data["alignments"] = alignments
         self._save()
 
+    def get_annotations(self) -> dict:
+        """Texts, export areas and erased cells drawn on the canvas (canvas_tools), by kind."""
+        return self.data.get("annotations", {})
+
+    def set_annotations(self, annotations: dict):
+        self.data["annotations"] = annotations
+        self._save()
+
     def _save(self):
         write_json_atomic(self.path, self.data)
 

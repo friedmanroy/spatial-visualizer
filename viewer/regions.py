@@ -17,6 +17,7 @@ without touching each other's entries.
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -57,12 +58,23 @@ class Region:
     coords: str = SPATIAL
     #: on an embedding, each polygon's projection (see project): {"comps": [...], "yaw", "pitch"}
     projections: list[dict] = field(default_factory=list)
+    #: outlines cut out of the region (the lasso's "subtract" mode), and on an embedding their projections
+    holes: list[tuple[list[float], list[float]]] = field(default_factory=list)
+    hole_projections: list[dict] = field(default_factory=list)
+    #: drawn (outline and grey-out) or hidden; still listed, exported and compared either way
+    visible: bool = True
 
     def to_json(self) -> dict:
         out = {"name": self.name, "sample": self.sample, "color": self.color,
                "polygons": [[list(map(float, xs)), list(map(float, ys))] for xs, ys in self.polygons]}
+        if self.holes:
+            out["holes"] = [[list(map(float, xs)), list(map(float, ys))] for xs, ys in self.holes]
+        if not self.visible:
+            out["visible"] = False
         if self.coords != SPATIAL:
             out.update(coords=self.coords, projections=self.projections)
+            if self.holes:
+                out["hole_projections"] = self.hole_projections
         return out
 
 
@@ -160,6 +172,9 @@ class Regions:
         self.listeners: list = []
         self._next_number = 1
         self.load_saved()
+        # Every change is recorded for undo when a history (history.History) is set.
+        self.history = None
+        self._snap = self.snapshot()
 
     def _owns(self, saved: dict) -> bool:
         """Whether a saved region is one of this store's (to load, and to replace on saving)."""
@@ -185,7 +200,10 @@ class Regions:
             region = Region(saved["name"], saved.get("sample", ""), saved["color"],
                             [(xs, ys) if len(xs) <= MAX_OUTLINE_POINTS else simplify_outline(xs, ys)
                              for xs, ys in saved.get("polygons", [])],
-                            coords=coords, projections=list(saved.get("projections", [])))
+                            coords=coords, projections=list(saved.get("projections", [])),
+                            holes=[(xs, ys) for xs, ys in saved.get("holes", [])],
+                            hole_projections=list(saved.get("hole_projections", [])),
+                            visible=bool(saved.get("visible", True)))
             try:
                 self._update_cells(region)
             except (KeyError, IndexError, ValueError):  # (an embedding since replaced by a smaller one)
@@ -193,6 +211,8 @@ class Regions:
             self.items.append(region)
             added += 1
         self._next_number = len(self.items) + 1
+        if added and hasattr(self, "_snap"):
+            self._snap = self.snapshot()  # (loaded, not drawn: nothing to undo)
         return added
 
     # -- queries -------------------------------------------------------------------
@@ -226,7 +246,8 @@ class Regions:
         """Boolean mask over all obs of the cells in any region (of `sample`, if given)."""
         out = np.zeros(self.dataset.adata.n_obs, dtype=bool)
         for r in (self.items if sample is None else self.in_sample(sample)):
-            out[r.cells] = True
+            if r.visible:
+                out[r.cells] = True
         return out
 
     def as_field(self) -> pd.Categorical:
@@ -238,11 +259,21 @@ class Regions:
 
     # -- changes -------------------------------------------------------------------
     def add_polygon(self, sample: str, xs, ys, to: str | None = None, coords: str = SPATIAL,
-                    projection: dict | None = None) -> Region:
+                    projection: dict | None = None, subtract: bool = False) -> Region | None:
         """Adds the lasso polygon (xs, ys) drawn on `sample` - or, on an embedding (`coords`),
         in `projection` (see project) over every sample - to the region named `to`, or as a
-        new region if None."""
+        new region if None. `subtract`: cuts it out of the region `to` instead (None if
+        there's no such region)."""
         region = self.get(to) if to else None
+        if subtract:
+            if region is None:
+                return None
+            region.holes.append(simplify_outline(xs, ys))
+            if region.coords != SPATIAL:
+                region.hole_projections.append(dict(projection or {}))
+            self._update_cells(region)
+            self._changed()
+            return region
         if region is None:
             region = Region(self._new_name(), sample, self._new_color(), coords=coords)
             self.items.append(region)
@@ -252,6 +283,92 @@ class Regions:
         self._update_cells(region)
         self._changed()
         return region
+
+    def add_cells_region(self, sample: str, polygons: list, cells: np.ndarray, coords: str = SPATIAL,
+                         projection: dict | None = None) -> Region:
+        """A new region of exactly `cells` (the wand's pick), outlined by `polygons`."""
+        region = Region(self._new_name(), sample, self._new_color(), coords=coords,
+                        polygons=[simplify_outline(xs, ys) for xs, ys in polygons])
+        if coords != SPATIAL:
+            region.projections = [dict(projection or {}) for _ in region.polygons]
+        self._update_cells(region)
+        # The outline is traced around the picked cells; cells of other values inside it stay out.
+        region.cells = np.intersect1d(region.cells, np.asarray(cells, dtype=np.int64)) if len(region.cells) \
+            else np.asarray(cells, dtype=np.int64)
+        region.picked = True
+        self.items.append(region)
+        self._changed()
+        return region
+
+    def merge(self, names: list[str]) -> Region | None:
+        """Merges the regions `names` (drawn on the same sample or embedding) into the first."""
+        regions = [r for r in (self.get(n) for n in names) if r is not None]
+        if len(regions) < 2:
+            return None
+        first = regions[0]
+        if any((r.coords, r.sample) != (first.coords, first.sample) for r in regions[1:]):
+            raise ValueError("Only regions drawn on the same sample (or embedding) can be merged.")
+        for r in regions[1:]:
+            first.polygons += r.polygons
+            first.projections += r.projections
+            first.holes += r.holes
+            first.hole_projections += r.hole_projections
+            cells = r.cells
+            first.cells = np.union1d(first.cells, cells)
+        self.items = [r for r in self.items if r not in regions[1:]]
+        if not any(getattr(r, "picked", False) for r in regions):
+            self._update_cells(first)
+        self._changed()
+        return first
+
+    def reorder(self, names: list[str]):
+        """Puts the regions in this order (drawing order: later ones on top, and they win
+        where regions overlap when saved as a field)."""
+        # Only the regions named move (e.g. those of one embedding); the others keep their places.
+        named = [r for r in (self.get(n) for n in names) if r is not None]
+        slots = [i for i, r in enumerate(self.items) if r in named]
+        for i, r in zip(slots, named):
+            self.items[i] = r
+        self._changed()
+
+    def set_visible(self, name: str, visible: bool):
+        region = self.get(name)
+        if region is not None and region.visible != visible:
+            region.visible = visible
+            self._changed()
+
+    def shift_sample(self, sample: str, dx: float, dy: float):
+        """Moves the outlines on `sample` by (dx, dy) (its cells were moved: Move sample)."""
+        moved = False
+        for r in self.in_sample(sample):
+            r.polygons = [([x + dx for x in xs], [y + dy for y in ys]) for xs, ys in r.polygons]
+            r.holes = [([x + dx for x in xs], [y + dy for y in ys]) for xs, ys in r.holes]
+            moved = True
+        if moved:
+            self._changed()
+
+    def refresh_cells(self):
+        """Finds every region's cells again (cells were hidden or shown again)."""
+        for r in self.items:
+            keep = r.cells if getattr(r, "picked", False) else None
+            try:
+                self._update_cells(r)
+            except (KeyError, IndexError, ValueError):
+                continue
+            if keep is not None:
+                r.cells = np.intersect1d(r.cells, keep)
+        self._changed()
+
+    # -- undo (history.py) ---------------------------------------------------------
+    def snapshot(self):
+        """Everything about the regions, to put back with restore()."""
+        return [copy.deepcopy(r) for r in self.items], self._next_number
+
+    def restore(self, snap):
+        items, number = snap
+        self.items = [copy.deepcopy(r) for r in items]
+        self._next_number = number
+        self._changed()
 
     def set_polygons(self, name: str, polygons: list[tuple[list[float], list[float]]]):
         """Replaces the region's outlines (after they were edited on the plot); a region
@@ -303,14 +420,24 @@ class Regions:
     def _update_cells(self, region: Region):
         if region.coords != SPATIAL:
             adata = self.dataset.adata
-            inside = np.zeros(adata.n_obs, dtype=bool)
             drawn = {}  # (each projection is computed once)
-            for (xs, ys), projection in zip(region.polygons, region.projections):
-                key = repr(sorted(projection.items()))
-                if key not in drawn:
-                    drawn[key] = project(adata, region.coords, projection)
-                xy = drawn[key]
-                inside |= cells_in_polygon(np.where(np.isfinite(xy), xy, np.inf), xs, ys)
+
+            def inside_of(polygons, projections):
+                inside = np.zeros(adata.n_obs, dtype=bool)
+                for (xs, ys), projection in zip(polygons, projections):
+                    key = repr(sorted(projection.items()))
+                    if key not in drawn:
+                        drawn[key] = project(adata, region.coords, projection)
+                    xy = drawn[key]
+                    inside |= cells_in_polygon(np.where(np.isfinite(xy), xy, np.inf), xs, ys)
+                return inside
+
+            inside = inside_of(region.polygons, region.projections)
+            if region.holes:
+                inside &= ~inside_of(region.holes, region.hole_projections)
+            hidden = getattr(self.dataset, "hidden", None)
+            if hidden is not None:
+                inside &= ~hidden
             region.cells = np.flatnonzero(inside)
             return
         idx = self.dataset.sample_indices(region.sample)
@@ -318,6 +445,8 @@ class Regions:
         inside = np.zeros(len(idx), dtype=bool)
         for xs, ys in region.polygons:
             inside |= cells_in_polygon(coords, xs, ys)
+        for xs, ys in region.holes:
+            inside &= ~cells_in_polygon(coords, xs, ys)
         region.cells = idx[inside]
 
     def _new_name(self) -> str:
@@ -336,7 +465,13 @@ class Regions:
                 return color
         return palette[len(self.items) % len(palette)]
 
-    def _changed(self):
+    def _changed(self, label: str = "region change"):
+        if self.history is not None:
+            now = self.snapshot()
+            if not self.history.replaying:
+                before = self._snap
+                self.history.record(label, lambda: self.restore(before), lambda: self.restore(now))
+            self._snap = now
         cache = self.dataset.color_cache
         if cache is not None:
             column = self.dataset.sample_col
@@ -362,7 +497,8 @@ class RegionView:
     def mask(self) -> np.ndarray:
         out = np.zeros(self.dataset.adata.n_obs, dtype=bool)
         for r in self.items:
-            out[r.cells] = True
+            if r.visible:
+                out[r.cells] = True
         return out
 
     def as_field(self) -> pd.Categorical:

@@ -106,10 +106,12 @@ class HtmlExportDialog:
         self.export_btn.on_click(self._on_export)
 
     # -- showing -------------------------------------------------------------------------
-    def open(self, dataset, pathways: dict, regions: list, current_field: str | None, current_pathways: list[str]):
+    def open(self, dataset, pathways: dict, regions: list, current_field: str | None, current_pathways: list[str],
+             crop: dict | None = None, texts: dict | None = None):
         """Fills the choices in for `dataset` - the field and pathways shown now preselected -
         and shows the pop-up. `regions`: regions.Region items drawn."""
         self.dataset, self.pathways, self.regions = dataset, pathways, regions
+        self.crop, self.texts = dict(crop or {}), dict(texts or {})  # (the Export area and Text tools)
         self._estimator = self._estimator_key = None
         fields = dataset.field_options()
         names, _ = html_export.export_pathways(dataset, pathways, html_export.ExportOptions())
@@ -140,8 +142,9 @@ class HtmlExportDialog:
             max_megabytes=self.max_megabytes.value if by_size else None,
             fields=list(self.fields.value), pathways=list(self.pathway_select.value),
             drop_background_genes=self.drop_background.value,
-            regions=[(r.name, r.color, r.sample, r.polygons) for r in self.regions]
+            regions=[(r.name, r.color, r.sample, r.polygons) for r in self.regions if r.visible]
             if self.include_regions.value else [],
+            crop=self.crop, texts=self.texts,
         )
 
     def _estimator_for(self, options) -> html_export.SizeEstimator:

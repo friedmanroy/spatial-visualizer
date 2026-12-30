@@ -30,3 +30,7 @@
   outline: 3px solid #0040c0 !important;
   outline-offset: 1px;
 }
+
+/* Compact buttons, so the menu, options and tool bars fit at standard window sizes. */
+.bk-btn { padding: 3px 8px; }
+.bk-btn-group > .bk-btn { padding: 3px 7px; }

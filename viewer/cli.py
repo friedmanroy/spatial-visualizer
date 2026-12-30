@@ -8,6 +8,7 @@ import threading
 
 import panel as pn
 
+from . import session_log
 from .version import APP_NAME_AND_VERSION
 
 #: the port the app is served on, unless it's taken (e.g. by an app already running)
@@ -168,6 +169,8 @@ def export_html_main(argv: list[str]) -> int:
 def main():
     if sys.argv[1:2] == ["export-html"]:
         sys.exit(export_html_main(sys.argv[2:]))
+    # A copy started by "Open another window" adds to the first window's log.
+    session_log.start(new_run="--random-port" not in sys.argv[1:])
     print(f"{APP_NAME_AND_VERSION}\n", flush=True)
     pn.state.on_session_destroyed(_session_destroyed)
     # Serve a function (not an already-built app) so each connection gets its own

@@ -64,6 +64,10 @@ class ExportOptions:
     drop_background_genes: bool = False  # leave out what the gene filter calls background
     # (name, color, sample, [(xs, ys), ...]) of the region outlines to include
     regions: list[tuple[str, str, str, list]] = field(default_factory=list)
+    # sample -> (x0, x1, y0, y1): only the hexagons in this area of the sample (the Export area tool)
+    crop: dict[str, tuple] = field(default_factory=dict)
+    # sample -> [(x, y, text, font size px, color)]: the Text tool's labels
+    texts: dict[str, list] = field(default_factory=dict)
 
 
 @dataclass
@@ -348,9 +352,24 @@ def build_export(dataset, pathways: dict, options: ExportOptions, report=_no_rep
     estimator = SizeEstimator(dataset, genes, len(pathway_names), len(field_names))
     report("Choosing the hexagons")
     choices, estimate = plan_levels(dataset, options, estimator, report)
+    for c in choices:  # only what's in a sample's export area, if it has one
+        box = options.crop.get(c.sample)
+        if box is not None:
+            x0, x1, y0, y1 = box
+            centers = c.level.centers
+            c.kept = c.kept & (centers[:, 0] >= x0) & (centers[:, 0] <= x1) & (centers[:, 1] >= y0) & \
+                (centers[:, 1] <= y1)
+
+    def laid_out(c):
+        xy = np.asarray(dataset.sample_coords(c.sample))[:, :2]
+        box = options.crop.get(c.sample)
+        if box is not None:
+            inside = (xy[:, 0] >= box[0]) & (xy[:, 0] <= box[1]) & (xy[:, 1] >= box[2]) & (xy[:, 1] <= box[3])
+            xy = xy[inside] if inside.any() else xy
+        return xy
 
     # The samples side by side, as "All samples" shows them.
-    grid = sample_grid.layout([(c.sample, dataset.sample_coords(c.sample)) for c in choices])
+    grid = sample_grid.layout([(c.sample, laid_out(c)) for c in choices])
     labels = {name: (x, y, w) for name, x, y, w in grid.labels}
     xs, ys, radii, sample_of, counts, samples = [], [], [], [], [], []
     start = 0
@@ -432,6 +451,11 @@ def build_export(dataset, pathways: dict, options: ExportOptions, report=_no_rep
                        [float(y + grid.offsets[sample][1]) for y in pys]] for pxs, pys in polygons]}
         for name, color, sample, polygons in options.regions if sample in exported and polygons
     ]
+    data["texts"] = [
+        {"x": float(x + grid.offsets[sample][0]), "y": float(y + grid.offsets[sample][1]), "text": str(text),
+         "size": f"{int(size)}px", "color": str(color)}
+        for sample, labels in options.texts.items() if sample in exported for x, y, text, size, color in labels
+    ]
     data["meta"] = {
         "title": dataset.name,
         "created": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -492,6 +516,11 @@ def _figure(data: dict):
              text_font_size="14px", text_color="#333333")
     regions = ColumnDataSource(data={"xs": [], "ys": [], "color": []}, name="sv_regions")
     fig.multi_line(xs="xs", ys="ys", line_color="color", line_width=2, source=regions, name="sv_region_renderer")
+    texts = data.get("texts") or []
+    if texts:  # the Text tool's labels, where they were placed
+        labels = ColumnDataSource(data={k: [t[k] for t in texts] for k in ("x", "y", "text", "size", "color")})
+        fig.text(x="x", y="y", text="text", source=labels, text_color="color", text_font_size="size",
+                 text_align="left", text_baseline="middle", text_font_style="bold")
     if data.get("um_per_unit"):  # under the plot, following its zoom
         spatial_plot.set_scale_bar(spatial_plot.add_scale_bar(fig, outside=True), data["um_per_unit"])
     return fig

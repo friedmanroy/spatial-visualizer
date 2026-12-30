@@ -40,7 +40,7 @@ class Collapsible(pn.viewable.Viewer):
         self._body = pn.Column(*objects, visible=not collapsed, sizing_mode="stretch_width", margin=(4, 0, 2, 0))
         self._layout = pn.Column(
             self._header, self._body, sizing_mode="stretch_width", margin=margin,
-            styles={"border": "1px solid var(--sv-border)", "border-radius": "4px"},
+            styles=self._styles(),
         )
 
     def set_title(self, title: str):
@@ -56,6 +56,16 @@ class Collapsible(pn.viewable.Viewer):
     def shown(self, value: bool):
         self._layout.visible = value
 
+    def _styles(self) -> dict:
+        # Contents that fill the height (e.g. Color by) make Bokeh grow the section too, even
+        # while they're hidden; closed, it must shrink to its header.
+        styles = {"border": "1px solid var(--sv-border)", "border-radius": "4px"}
+        # Bokeh doesn't remove a style dropped from the dict, so opening sets them back to ""
+        # (the stylesheet's own values) rather than leaving them out.
+        closed = self.collapsed
+        styles.update({"flex": "0 0 auto" if closed else "", "height": "auto" if closed else ""})
+        return styles
+
     def _label(self) -> str:
         return f"{'▸' if self.collapsed else '▾'}  {self.title}"
 
@@ -64,6 +74,7 @@ class Collapsible(pn.viewable.Viewer):
         with pn.io.hold():
             self._body.visible = not self.collapsed
             self._header.name = self._label()
+            self._layout.styles = self._styles()
 
     def __panel__(self):
         return self._layout

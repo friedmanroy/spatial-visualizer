@@ -9,6 +9,9 @@ Two views share the canvas area (phase 1b): Spatial, and Single cell - the cells
 (embedding_page), built the first time it's shown. Both color through the one Color by panel; only
 the view shown recolors, and the other catches up when it's switched to. Each has its own Regions
 and Display panels and its own controls in the options bar; the sample picker filters both.
+
+Data without spatial coordinates has only the Single cell view (Spatial is greyed out in the
+switch); it then owns the Color by controls, Leiden and the .h5ad export.
 """
 from __future__ import annotations
 
@@ -21,6 +24,8 @@ import panel as pn
 from . import cache, themes, windows
 from .collapsible import Collapsible
 from .dialog import Dialog
+from . import session_log
+from .tools import ToolColumn, UndoKeys, held
 from .state import ALL_SAMPLES
 from .version import APP_NAME_AND_VERSION, print_exception
 
@@ -39,9 +44,15 @@ _STATUS_STYLES = {"background": themes.var("surface"), "border-top": f"1px solid
 _MENU_CSS = """
 :host .bk-btn { border: none; background: transparent; font-size: 13px; padding: 4px 10px; }
 :host .bk-btn:hover { background: var(--sv-surface-hover); }
-.bk-Menu { width: 340px; }
+.bk-Menu { width: 340px; background: var(--sv-dialog-bg); color: var(--sv-text);
+           border: 1px solid var(--sv-border); }
+.bk-Menu .bk-item { color: var(--sv-text); }
+.bk-Menu .bk-item:hover { background: var(--sv-surface-hover); }
+.bk-Menu .bk-divider { border-color: var(--sv-border); }
 """
 _CHECK = "✓  "
+#: greys out the switch's Spatial button, for data without spatial coordinates
+_NO_SPATIAL_CSS = ":host .bk-btn-group > .bk-btn:first-child { opacity: 0.4; pointer-events: none; }"
 SPATIAL, SINGLE_CELL = "Spatial", "Single cell"
 
 
@@ -49,32 +60,103 @@ def _label(text: str, margin=(10, 4, 0, 8)) -> pn.pane.HTML:
     return pn.pane.HTML(f"<span style='font-size:12px;color:var(--sv-text-muted)'>{text}</span>", margin=margin)
 
 
+# The view boxes are narrow: no spinner arrows (typing a value is what they're for).
+_VIEW_BOX_CSS = ":host .bk-spin-btn { display: none !important; } :host .bk-input { padding: 0 4px; }"
+
+class _SampleNav:
+    """The sample picker for data without a spatial view (the spatial view has its own):
+    ◀ / ▶ step through the samples; "All samples" shows every cell."""
+
+    def __init__(self, dataset):
+        self.n_samples = len(dataset.sample_ids)
+        self.ids = list(dataset.sample_ids)
+        options = ([ALL_SAMPLES] if self.n_samples > 1 else []) + self.ids
+        self.sample_select = pn.widgets.Select(name="", options=options, value=options[0] if options else None)
+        self.prev_btn = pn.widgets.Button(name="◀", width=36, description="Previous sample")
+        self.next_btn = pn.widgets.Button(name="▶", width=36, description="Next sample")
+        self.sample_position = pn.pane.HTML("", margin=(10, 4, 0, 4),
+                                            styles={"font-size": "12px", "color": themes.var("text-muted"),
+                                                    "white-space": "nowrap"})
+        self.show_all_btn = pn.widgets.Button(name="All samples", button_type="light",
+                                              description="Shows every sample's cells together")
+        self.prev_btn.on_click(lambda e: self._step(-1))
+        self.next_btn.on_click(lambda e: self._step(1))
+        self.show_all_btn.on_click(lambda e: setattr(self.sample_select, "value", ALL_SAMPLES))
+        self.sample_select.param.watch(self._show_position, "value")
+        self._show_position()
+
+    def _step(self, by: int):
+        value = self.sample_select.value
+        i = self.ids.index(value) + by if value in self.ids else (0 if by > 0 else len(self.ids) - 1)
+        self.sample_select.value = self.ids[i % len(self.ids)]
+
+    def _show_position(self, *_):
+        value = self.sample_select.value
+        self.sample_position.object = (f"{self.ids.index(value) + 1} of {self.n_samples}"
+                                       if value in self.ids else "")
+        self.show_all_btn.visible = value != ALL_SAMPLES and self.n_samples > 1
+
+
 class _Frame:
     """Builds the frame and connects its menus and bars to the views' pieces."""
 
     def __init__(self, parts, state, single_cell, tools: dict):
+        # `parts`: the spatial view's pieces, or None for data without spatial coordinates.
         self.parts, self.state = parts, state
+        self.has_spatial = parts is not None
+        self._main_view = SPATIAL if self.has_spatial else SINGLE_CELL  # (whose panels are remembered)
         self.message = pn.pane.HTML("", margin=(0, 10))
-        self.view = SPATIAL
+        self.view = SPATIAL if self.has_spatial else SINGLE_CELL
         # The Single cell view: its builder (None: not offered), and its parts once built.
         self._build_sc, self.sc = single_cell, None
+        self._sc_placed = False
         self._spatial_stale = False
         self._color_listeners = []
-        self._wire_colors()
+        # The tool column: each view's tools, and the one last picked in each.
+        self.toolcol = ToolColumn(self._on_tool, self._undo, self._redo)
+        self._last_tool = {}
+        self.tool_options = pn.Row(margin=0, styles={"flex-wrap": "nowrap"})
+        self.tool_name = pn.pane.HTML("", margin=(0, 6, 0, 10), styles={"white-space": "nowrap", "font-size": "13px"})
+        self.tool_hint = pn.pane.HTML("", margin=(0, 10), styles={"white-space": "nowrap"})
+        state.history.listeners.append(self._on_history)
+        if self.has_spatial:
+            self.samples = parts
+            self._wire_colors()
+            color_by = parts.color_by
+        else:
+            # No spatial view: the Single cell view is built now, with its own Color by controls.
+            self.samples = _SampleNav(state.spatial)
+            self.sc = self._build_sc(SimpleNamespace(controls=None, color_listeners=self._color_listeners,
+                                                     sample_cells=self._sample_cells, message=self._say))
+            self._hook_sc_tools()
+            color_by = self.sc.controls.layout
+        # What the views share but one of them provides.
+        main = parts if self.has_spatial else self.sc
 
         # -- right-hand panels (the Window menu shows and hides them). Color by is shared; the
         # others are each view's own, under the same names.
-        parts.display_card.set_title("Display")
-        self.color_panel = Collapsible(parts.color_by, title="Color by", collapsed=False)
-        self.panels = {SPATIAL: {"Regions": parts.regions_card, "Display": parts.display_card}}
-        if parts.hexes:
-            self.panels[SPATIAL]["Hexagon filter"] = Collapsible(parts.hex_filter, title="Hexagon filter",
-                                                                  collapsed=True)
-        self.panels[SINGLE_CELL] = {}
-        self.shown = {name: True for name in ["Color by", *self.panels[SPATIAL]]}
+        # (No minimum height in the frame: it kept a collapsed panel tall; the column scrolls instead.)
+        color_by.min_height = None
+        self.color_panel = Collapsible(color_by, title="Color by", collapsed=False)
+        self.panels = {SPATIAL: {}, SINGLE_CELL: {}}
+        if self.has_spatial:
+            parts.display_card.set_title("Display")
+            self.panels[SPATIAL] = {
+                "Regions": parts.regions_card,
+                **({"Samples": Collapsible(*parts.samples_panel.card_items, title="Samples", collapsed=True)}
+                   if parts.n_samples > 1 else {}),
+                "Display": parts.display_card}
+            if parts.hexes:
+                self.panels[SPATIAL]["Hexagon filter"] = Collapsible(parts.hex_filter, title="Hexagon filter",
+                                                                      collapsed=True)
+        else:
+            self._make_sc_panels()
+        self.shown = {name: True for name in ["Color by", *self.panels[self.view]]}
         self._restore_panels()
-        self.view_panels = {SPATIAL: pn.Column(*self.panels[SPATIAL].values(), sizing_mode="stretch_width", margin=0),
-                            SINGLE_CELL: pn.Column(sizing_mode="stretch_width", margin=0, visible=False)}
+        self.view_panels = {SPATIAL: pn.Column(*self.panels[SPATIAL].values(), sizing_mode="stretch_width",
+                                               margin=0, visible=self.has_spatial),
+                            SINGLE_CELL: pn.Column(sizing_mode="stretch_width", margin=0,
+                                                   visible=not self.has_spatial)}
         panel_column = pn.Column(self.color_panel, *self.view_panels.values(), width=PANEL_WIDTH,
                                  sizing_mode="stretch_height", scroll=True, margin=0,
                                  styles={"border-left": f"1px solid {themes.var('border')}",
@@ -82,20 +164,22 @@ class _Frame:
 
         # -- dialogs
         about = pn.pane.HTML(f"<p>{html.escape(APP_NAME_AND_VERSION)}</p>", sizing_mode="stretch_width")
-        parts.group_de_card.collapsed = False
-        self.sc_save = pn.Column(sizing_mode="stretch_width", margin=0, visible=False)
+        main.group_de_card.collapsed = False
+        self.sc_save = pn.Column(sizing_mode="stretch_width", margin=0, visible=not self.has_spatial)
         # Comparing regions: the regions of the view shown (each view has its own).
-        self.region_de_slot = pn.Column(parts.region_de, sizing_mode="stretch_width", margin=0)
-        self.dialogs = {
-            "add": Dialog("Add samples", parts.add_panel),
-            "rename": Dialog("Rename samples", parts.rename_panel),
-            "save image": Dialog("Save image", parts.save_controls, self.sc_save),
+        self.region_de_slot = pn.Column(main.region_de, sizing_mode="stretch_width", margin=0)
+        self.dialogs = {}
+        if self.has_spatial:
+            self.dialogs["add"] = Dialog("Add samples", parts.add_panel)
+            self.dialogs["rename"] = Dialog("Rename samples", parts.rename_panel)
+        self.dialogs.update({
+            "save image": Dialog("Save image", *([parts.save_controls] if self.has_spatial else []), self.sc_save),
             "gene filter": Dialog("Gene filter", state.gene_filter.layout),
             # Cell types are suggested for Leiden's clusters, as they're found: one dialog for both.
-            "leiden": Dialog("Leiden clustering & cell types", *parts.leiden_items, *parts.typing_items, width=520),
-            "de": Dialog("Differential expression", self.region_de_slot, parts.group_de_card, width=520),
+            "leiden": Dialog("Leiden clustering & cell types", *main.leiden_items, *main.typing_items, width=520),
+            "de": Dialog("Differential expression", self.region_de_slot, main.group_de_card, width=520),
             "about": Dialog("About", about, width=380),
-        }
+        })
         if single_cell is not None:
             self.dialogs["compute"] = Dialog("Compute embedding", width=420)
             self.dialogs["turntable"] = Dialog("Save turntable video", width=380)
@@ -107,25 +191,45 @@ class _Frame:
             title = "Cell type genes" if name == "Cell types" else name
             # Put in the dialog when it first opens: drawn while hidden, its tables come out squeezed.
             self.dialogs[name] = Dialog(title, build=lambda content=content: content, **sizes[name])
-        parts.hooks["close"] = lambda name: self.dialogs[name].hide()
+        if self.has_spatial:
+            parts.hooks["close"] = lambda name: self.dialogs[name].hide()
+            parts.hooks["message"] = self._say
+            parts.hooks["open"] = lambda name: self._open_dialog(name)
+            self.dialogs["delete samples"] = parts.samples_panel.confirm
 
         # -- the canvas: each view's plot, one shown at a time
         # The tool column: Bokeh's own toolbar, along the canvas's left edge for now (phase 4
         # replaces it with the app's tools).
-        parts.fig.toolbar_location = "left"
-        self.canvases = {SPATIAL: pn.Column(parts.bokeh_pane, sizing_mode="stretch_both", margin=0),
-                         SINGLE_CELL: pn.Column(sizing_mode="stretch_both", margin=0, visible=False)}
-        self.editor = pn.Row(*self.canvases.values(), panel_column, sizing_mode="stretch_both", margin=0)
+        self.canvases = {SPATIAL: pn.Column(sizing_mode="stretch_both", margin=0, visible=self.has_spatial),
+                         SINGLE_CELL: pn.Column(sizing_mode="stretch_both", margin=0, visible=not self.has_spatial)}
+        if self.has_spatial:
+            self.canvases[SPATIAL][:] = [parts.bokeh_pane]
+            parts.plot_header.margin = (0, 10)
+        self.editor = pn.Row(self.toolcol.layout, *self.canvases.values(), panel_column, sizing_mode="stretch_both",
+                             margin=0)
         self.options = self._options_bar()
-        parts.plot_header.margin = (0, 10)
-        self.sc_header = pn.Column(sizing_mode="stretch_width", margin=0, visible=False)
-        status = pn.Row(parts.plot_header, self.sc_header, self.message, parts.save_figure_status,
-                        parts.save_h5ad_status, height=28, sizing_mode="stretch_width", margin=0,
-                        styles=_STATUS_STYLES)
+        # The tool's options, in a bar of their own (as Illustrator's): one fixed line, so picking
+        # a tool or what it shows never moves the canvas.
+        self.tool_bar = pn.Row(self.tool_name, self.tool_options, height=36, sizing_mode="stretch_width", margin=0,
+                               styles={**_BAR_STYLES, "flex-wrap": "nowrap", "overflow-x": "auto",
+                                       "overflow-y": "hidden"})
+        self.sc_header = pn.Column(sizing_mode="stretch_width", margin=0, visible=not self.has_spatial)
+        status = pn.Row(self.tool_hint, *([parts.plot_header] if self.has_spatial else []), self.sc_header,
+                        self.message,
+                        *([parts.save_figure_status] if self.has_spatial else []),
+                        *([main.save_h5ad_status] if main.save_h5ad_status is not None else []),
+                        height=28, sizing_mode="stretch_width", margin=0, styles=_STATUS_STYLES)
+        keys = UndoKeys(self._undo, self._redo)
         self.layout = pn.Column(
-            self._menu_bar(), self.options, self.editor, status, *(d.layout for d in self.dialogs.values()),
+            self._menu_bar(), self.options, self.tool_bar, self.editor, status, keys, *(d.layout for d in self.dialogs.values()),
             sizing_mode="stretch_both", margin=0,
         )
+        session_log.watch_widgets(self.layout, "control")
+        if not self.has_spatial:
+            self._ensure_single_cell()
+            self.sc.set_active(True)
+        self._show_tools()
+        self._on_history()
 
     # ---------------------------------------------------------------- views
     def _wire_colors(self):
@@ -143,29 +247,47 @@ class _Frame:
         parts.controls.on_change = on_color_change
 
     def _sample_cells(self):
-        sample = self.parts.sample_select.value
-        return None if sample == ALL_SAMPLES else self.parts.dataset.sample_indices(sample)
+        sample = self.samples.sample_select.value
+        return None if sample == ALL_SAMPLES else self.state.spatial.sample_indices(sample)
 
-    def _ensure_single_cell(self):
-        """Builds the Single cell view the first time it's needed."""
-        if self.sc is not None:
-            return self.sc
-        parts = self.parts
-        shared = SimpleNamespace(controls=parts.controls, color_listeners=self._color_listeners,
-                                 sample_cells=self._sample_cells)
-        sc = self.sc = self._build_sc(shared)
-        sc.embed_select.param.update(name="", width=190, sizing_mode="fixed", margin=(4, 2))
-        sc.dims.param.update(sizing_mode="fixed", width=86, margin=(4, 6))
-        for w in sc.comps:
-            w.param.update(name="", width=52, sizing_mode="fixed", margin=(4, 1))
-        sc.drag_mode.param.update(sizing_mode="fixed", width=190, margin=(4, 6))
-        sc.reset_btn.param.update(name="Reset view", sizing_mode="fixed", width=90, margin=(4, 4))
+    def _hook_sc_tools(self):
+        """Lets the Single cell view pick a tool (Rotate, on switching to 3-D) while it's shown."""
+        def select(tool_id):
+            if self.view == SINGLE_CELL:
+                self.toolcol.select(tool_id)
+
+        def refresh():
+            if self.view == SINGLE_CELL:
+                self.toolcol.refresh_blocked()
+
+        self.sc.tool_hooks.update(select=select, refresh=refresh)
+
+    def _make_sc_panels(self):
+        sc = self.sc
         sc.selections_card.set_title("Regions")
         self.panels[SINGLE_CELL] = {"Regions": sc.selections_card,
                                     "Display": Collapsible(*sc.display_items, title="Display", collapsed=True)}
+
+    def _ensure_single_cell(self):
+        """Builds the Single cell view the first time it's needed, and puts it in the frame."""
+        if self._sc_placed:
+            return self.sc
+        if self.sc is None:
+            parts = self.parts
+            shared = SimpleNamespace(controls=parts.controls, color_listeners=self._color_listeners,
+                                     sample_cells=self._sample_cells, message=self._say)
+            self.sc = self._build_sc(shared)
+            self._hook_sc_tools()
+            self._make_sc_panels()
+        sc = self.sc
+        self._sc_placed = True
+        sc.embed_select.param.update(name="", width=170, sizing_mode="fixed", margin=(4, 2))
+        sc.dims.param.update(sizing_mode="fixed", width=86, margin=(4, 6))
+        for w in sc.comps:
+            w.param.update(name="", width=52, sizing_mode="fixed", margin=(4, 1))
+        sc.reset_btn.param.update(name="Reset view", sizing_mode="fixed", width=90, margin=(4, 4))
         with pn.io.hold():
-            self.sc_options[:] = [_label("Embedding"), sc.embed_select, sc.dims, *sc.comps, sc.drag_mode,
-                                  sc.reset_btn]
+            self.sc_options[:] = [_label("Embedding"), sc.embed_select, sc.dims, *sc.comps, sc.reset_btn]
             self.canvases[SINGLE_CELL][:] = [sc.bokeh_pane]
             self.view_panels[SINGLE_CELL][:] = list(self.panels[SINGLE_CELL].values())
             self.sc_header[:] = [sc.header]
@@ -176,7 +298,12 @@ class _Frame:
         return sc
 
     def set_view(self, view: str):
-        if view == self.view:
+        if view != self.view:
+            session_log.action(f"view: {view}")
+            pn.state.execute(lambda: session_log.watch_widgets(self.layout, "control"))
+        if view == self.view or (view == SPATIAL and not self.has_spatial):
+            if self.view_switch is not None and self.view_switch.value != self.view:
+                self.view_switch.value = self.view  # (Spatial, greyed out, can't be picked)
             return
         parts = self.parts
         sc = self._ensure_single_cell() if view == SINGLE_CELL else self.sc
@@ -200,20 +327,69 @@ class _Frame:
             if spatial and self._spatial_stale:
                 self._spatial_stale = False
                 parts.recolor()
+            self._show_tools()
         self._refresh_window_menu()
+
+    # ---------------------------------------------------------------- tools
+    def _view_tools(self):
+        view = self.parts if self.view == SPATIAL else self.sc
+        return None if view is None else view.canvas_tools, None if view is None else view.tool_state
+
+    def _show_tools(self):
+        """Puts the tools of the view shown in the tool column."""
+        canvas, _ = self._view_tools()
+        if canvas is None:
+            return
+        self.toolcol.set_tools(canvas.tools(), self._last_tool.get(self.view, "pan"))
+
+    def _on_tool(self, tool, why):
+        if why:
+            self._say(why)
+            return
+        _, tool_state = self._view_tools()
+        if tool_state is not None:
+            tool_state["active"] = tool.id if tool is not None else None
+        if tool is not None:
+            self._last_tool[self.view] = tool.id
+            session_log.action(f"tool: {tool.label}")
+        self.message.object = ""
+        self.tool_options[:] = list(tool.options) if tool is not None else []
+        session_log.watch_widgets(self.tool_options, "tool option")
+        self.tool_name.object = f"<b>{html.escape(tool.label)}</b>" if tool is not None else ""
+        self.tool_hint.object = (f"<span style='font-size:12px'><b>{html.escape(tool.label)}</b>: "
+                                 f"{html.escape(tool.hint)}</span>" if tool is not None else "")
+
+    def _say(self, text: str):
+        session_log.action(f"message: {text}")
+        self.message.object = f"<span style='font-size:12px'>{html.escape(text)}</span>"
+
+    def _undo(self):
+        with pn.io.hold():
+            label = self.state.history.undo()
+        self._say(f"Undid: {label}." if label else "Nothing to undo.")
+
+    def _redo(self):
+        with pn.io.hold():
+            label = self.state.history.redo()
+        self._say(f"Redid: {label}." if label else "Nothing to redo.")
+
+    def _on_history(self):
+        h = self.state.history
+        self.toolcol.set_history(h.next_undo(), h.next_redo())
 
     # ---------------------------------------------------------------- menus
     def _menus(self) -> dict[str, list]:
         """Each menu's items (None: a separator); only what applies to the loaded data."""
-        d, sc = self.dialogs, self._build_sc is not None
+        d, sc, sp = self.dialogs, self._build_sc is not None, self.has_spatial
         return {
-            "File": ["Open file… (new window)", "Add samples…", "Rename samples…", None,
-                     "Save image…", *(["Save turntable video… (3D)"] if sc else []), "Export HTML…",
-                     "Export .h5ad…", None, "Settings…"],
+            "File": ["Open file… (new window)", *(["Add samples…", "Rename samples…"] if sp else []), None,
+                     "Save image…", *(["Save turntable video… (3D)"] if sc else []),
+                     *(["Export HTML…"] if sp else []), "Export .h5ad…", None, "Settings…"],
+            "Edit": ["Undo", "Redo"],
             "Gene sets": [*(["Cell type genes…"] if "Cell types" in d else []),
                           *(["Pathways…"] if "Pathways" in d else []), "Ligand–receptor pairs…"],
-            "Preprocessing": ["Hexagon size…", "Gene filter…",
-                              *(["Cell / hexagon filter…"] if self.parts.hexes else [])],
+            "Preprocessing": [*(["Hexagon size…"] if sp else []), "Gene filter…",
+                              *(["Cell / hexagon filter…"] if sp and self.parts.hexes else [])],
             "Tools": [*(["Compute embedding (PCA / UMAP / t-SNE)…"] if sc else []),
                       "Leiden clustering…", *(["Align image…"] if "Align image" in d else [])],
             "Analysis": ["Cell typing…", "Differential expression…"],
@@ -240,10 +416,20 @@ class _Frame:
         return pn.Row(*self.menu_buttons.values(), pn.Spacer(sizing_mode="stretch_width"), theme_btn,
                       height=34, sizing_mode="stretch_width", margin=0, styles=_BAR_STYLES)
 
+    def _open_dialog(self, name: str):
+        if name == "add":
+            self.parts.open_add()
+        self.dialogs[name].show()
+
     async def _on_menu(self, event):
         item, parts = event.new, self.parts
+        session_log.action(f"menu: {item}")
         self.message.object = ""
-        if item == "Open file… (new window)":
+        if item == "Undo":
+            self._undo()
+        elif item == "Redo":
+            self._redo()
+        elif item == "Open file… (new window)":
             try:
                 windows.open_new_window()
                 self.message.object = "Opening another window - it starts in a new browser tab."
@@ -266,7 +452,7 @@ class _Frame:
         elif item == "Export HTML…":
             parts.export_html_button.clicks += 1
         elif item == "Export .h5ad…":
-            parts.save_h5ad_button.clicks += 1
+            (parts if self.has_spatial else self.sc).save_h5ad_button.clicks += 1
         elif item == "Settings…":
             self.state.settings_dialog.show()
         elif item == "Cell type genes…":
@@ -274,7 +460,7 @@ class _Frame:
         elif item == "Pathways…":
             self.dialogs["Pathways"].show()
         elif item == "Ligand–receptor pairs…":
-            parts.controls.kind.value = "LR"
+            (parts if self.has_spatial else self.sc).controls.kind.value = "LR"
             self.open_panel("Color by")
         elif item == "Hexagon size…":
             self.set_view(SPATIAL)
@@ -290,7 +476,7 @@ class _Frame:
             self.dialogs["compute"].show()
         elif item in ("Leiden clustering…", "Cell typing…"):
             self.dialogs["leiden"].show()
-            await parts.prepare_typing()
+            await (parts if self.has_spatial else self.sc).prepare_typing()
         elif item == "Align image…":
             self.set_view(SPATIAL)
             self.dialogs["Align image"].show()
@@ -327,7 +513,7 @@ class _Frame:
     def _restore_panels(self):
         """Shows and opens the panels as they were last left (in any window)."""
         saved = cache.get_setting("panels") or {}
-        for name, panel in [("Color by", self.color_panel), *self.panels[SPATIAL].items()]:
+        for name, panel in [("Color by", self.color_panel), *self.panels[self.view].items()]:
             if isinstance(saved.get(name), dict):
                 self.shown[name] = bool(saved[name].get("shown", True))
                 panel.collapsed = not saved[name].get("open", not panel.collapsed)
@@ -337,7 +523,7 @@ class _Frame:
     def _save_panels(self):
         saved = cache.get_setting("panels") or {}
         saved.update({name: {"shown": self.shown.get(name, True), "open": not panel.collapsed}
-                      for name, panel in [("Color by", self.color_panel), *self.panels[SPATIAL].items()]})
+                      for name, panel in [("Color by", self.color_panel), *self.panels[self._main_view].items()]})
         cache.set_setting("panels", saved)
 
     def open_panel(self, name: str):
@@ -353,40 +539,52 @@ class _Frame:
 
     # ---------------------------------------------------------- options bar
     def _options_bar(self) -> pn.Row:
-        parts = self.parts
-        for w in (parts.prev_btn, parts.next_btn):
+        parts, samples = self.parts, self.samples
+        for w in (samples.prev_btn, samples.next_btn):
             w.margin = (4, 2)
-        parts.sample_select.param.update(name="", width=130, sizing_mode="fixed", margin=(4, 2))
-        parts.show_all_btn.param.update(sizing_mode="fixed", width=100, margin=(4, 10, 4, 4))
-        self.box = [pn.widgets.FloatInput(name="", value=None, placeholder=label, width=86, margin=(4, 2),
-                                          description=tip)
+        samples.sample_select.param.update(name="", width=115, sizing_mode="fixed", margin=(4, 2))
+        samples.show_all_btn.param.update(sizing_mode="fixed", width=92, margin=(4, 8, 4, 4))
+        self.box = [pn.widgets.FloatInput(name="", value=None, placeholder=label, width=66, margin=(4, 1),
+                                          description=tip, stylesheets=[_VIEW_BOX_CSS])
                     for label, tip in (("x0", "The view's left edge"), ("x1", "The view's right edge"),
                                        ("y0", "The view's top edge"), ("y1", "The view's bottom edge"))]
         self.unit = _label("")
-        zoom = [pn.widgets.Button(name=label, width=34, margin=(4, 1), description=tip)
-                for label, tip in (("−", "Zoom out"), ("+", "Zoom in"), ("⤢", "Fit the sample in view"))]
-        zoom[0].on_click(lambda e: self._zoom(ZOOM_STEP))
-        zoom[1].on_click(lambda e: self._zoom(1 / ZOOM_STEP))
-        zoom[2].on_click(lambda e: parts.fit_view(parts.sample_select.value))
-        self._connect_view_box()
+        zoom = [pn.widgets.Button(name=label, width=width, margin=(4, 1), description=tip)
+                for label, width, tip in (("−", 28, "Zoom out"), ("+", 28, "Zoom in"),
+                                          ("Reset view", 84, "Fit the sample (or all samples) in the view"))]
+        zoom[0].on_click(held(lambda e: self._zoom(ZOOM_STEP)))
+        zoom[1].on_click(held(lambda e: self._zoom(1 / ZOOM_STEP)))
+        if self.has_spatial:
+            def reset(event):
+                parts.fit_view(parts.sample_select.value)
+                self._show_view_box()
+            zoom[2].on_click(held(reset))
+            self._connect_view_box()
         self.view_switch = None
         switch = []
         if self._build_sc is not None:
             self.view_switch = pn.widgets.RadioButtonGroup(
-                options=[SPATIAL, SINGLE_CELL], value=SPATIAL, button_type="primary", button_style="outline",
-                width=170, margin=(4, 10, 4, 6),
-                description="The cells where they are in the tissue, or on an embedding (UMAP, PCA, t-SNE)")
+                options=[SPATIAL, SINGLE_CELL], value=self.view, button_type="primary", button_style="outline",
+                width=160, margin=(4, 8, 4, 6),
+                description=("The cells where they are in the tissue, or on an embedding (UMAP, PCA, t-SNE)"
+                             if self.has_spatial else "This file has no spatial coordinates: only its embeddings "
+                                                      "(UMAP, PCA, t-SNE) can be shown"),
+                stylesheets=[] if self.has_spatial else [_NO_SPATIAL_CSS])
             self.view_switch.param.watch(lambda e: self.set_view(e.new), "value")
             switch = [self.view_switch]
-        parts.sample_select.param.watch(lambda e: self.sc is not None and self.view == SINGLE_CELL
-                                        and self.sc.show_sample(), "value")
-        sample = ([_label("Sample"), parts.prev_btn, parts.sample_select, parts.next_btn, parts.sample_position,
-                   parts.show_all_btn]
-                  if parts.n_samples > 1 else [])
-        self.spatial_options = pn.Row(_label("View"), *self.box, self.unit, pn.Spacer(width=8), *zoom, margin=0)
-        self.sc_options = pn.Row(margin=0, visible=False)
-        return pn.Row(*switch, *sample, self.spatial_options, self.sc_options,
-                      height=42, sizing_mode="stretch_width", margin=0, styles=_BAR_STYLES)
+        samples.sample_select.param.watch(lambda e: self.sc is not None and self.view == SINGLE_CELL
+                                          and self.sc.show_sample(), "value")
+        sample = ([_label("Sample"), samples.prev_btn, samples.sample_select, samples.next_btn,
+                   samples.sample_position, samples.show_all_btn]
+                  if samples.n_samples > 1 else [])
+        self.spatial_options = pn.Row(_label("View"), *self.box, self.unit, pn.Spacer(width=4), *zoom,
+                                      pn.Spacer(width=4), margin=0,
+                                      visible=self.has_spatial)
+        self.sc_options = pn.Row(margin=0, visible=not self.has_spatial)
+        return pn.Row(*switch, *sample, self.sc_options, pn.Spacer(sizing_mode="stretch_width"),
+                      self.spatial_options, min_height=42, sizing_mode="stretch_width", margin=0,
+                      # On a narrow window the bar takes a second line rather than cutting anything off.
+                      styles={**_BAR_STYLES, "flex-wrap": "wrap", "row-gap": "0px"})
 
     def _scale(self) -> float:
         """Display units (µm where the scale is known, else the file's points) per point."""
@@ -414,6 +612,9 @@ class _Frame:
                         widget.value = round(v) if abs(v) >= 100 else round(v, 2)
             finally:
                 sync["quiet"] = False
+
+        # Range changes made here (zoom buttons, Reset view) don't reach on_range: these call it.
+        self._show_view_box = show_box
 
         def on_range(attr, old, new):
             doc = fig.document or pn.state.curdoc
@@ -462,10 +663,13 @@ class _Frame:
                 continue
             mid = (rng.start + rng.end) / 2
             rng.update(start=mid + (rng.start - mid) * factor, end=mid + (rng.end - mid) * factor)
+        if getattr(self, "_show_view_box", None) is not None:
+            self._show_view_box()
 
 
 def build_shell(parts, state, single_cell, tools: dict) -> pn.Column:
-    """The frame around the spatial view's pieces (spatial_page.build_spatial_page).
+    """The frame around the spatial view's pieces (spatial_page.build_spatial_page; None for data
+    without spatial coordinates, which then has only the Single cell view).
     `single_cell`: (shared) -> the Single cell view's parts (embedding_page.build_embedding_page),
     called the first time it's shown; None where it isn't offered.
     `tools`: the old tabs that open as dialogs ("Pathways", "Cell types", "Align image")."""

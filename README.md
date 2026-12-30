@@ -170,6 +170,10 @@ folder, after starting the app once with the launcher, with `uv/mac-arm64/uv` (m
 
 ## Troubleshooting
 
+- **Reporting a bug** - send `cache/session.log` from the app's folder. It records what you
+  did, the app's messages and any errors in the current run (starting the app again moves
+  the last run's log to `cache/session.previous.log`). It includes the paths of the files you
+  opened.
 - **The launcher window shows an error** - the first line printed is the app's version;
   include it when reporting a problem.
 - **Browse... does nothing / shows a warning (Linux)** - install `zenity`, or type the path.

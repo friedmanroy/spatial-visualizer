@@ -26,6 +26,8 @@ from .figure_saving import add_coloring, figure_save_controls
 from .h5ad_export import h5ad_save_controls
 from .group_de import GroupDEPanel
 from . import regions as regions_mod
+from .samples_panel import SamplesPanel
+from .canvas_tools import SpatialTools, field_values as canvas_field_values
 from .regions_panel import RegionsPanel
 from .version import print_exception
 
@@ -340,7 +342,9 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     add_panel = pn.Column(add_picker, add_name, pn.Row(add_go, add_cancel, margin=0), add_status,
                           sizing_mode="stretch_width", margin=(0, 0, 6, 0))
     # Set by the frame (shell.py), which shows these panels in dialogs: closes one by name.
-    hooks = {"close": lambda name: None}
+    hooks = {"close": lambda name: None, "message": lambda text: None, "open": lambda name: None}
+    # The tool picked in the frame's tool column (canvas_tools); set by the frame.
+    tool_state = {"active": "pan"}
     # One name box per sample, under the buttons while open.
     rename_inputs = pn.Column(sizing_mode="stretch_width", margin=0, styles={"max-height": "320px", "overflow-y": "auto"})
     rename_go = pn.widgets.Button(name="Save names", button_type="primary", width=110, margin=(5, 5, 5, 10))
@@ -372,7 +376,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     def finish_colors(colors: np.ndarray, idx: np.ndarray, binning) -> np.ndarray:
         if not len(colors):
             colors = np.full(len(idx) if binning is None else binning.n_bins, GRAY_RGBA)
-        return regions_panel.mask_colors(colors, idx, binning)
+        return canvas_tools.mask_colors(regions_panel.mask_colors(colors, idx, binning), idx, binning)
 
     def current_colors(idx: np.ndarray, binning, histograms: bool = True) -> np.ndarray:
         return finish_colors(controls.compute_colors(idx, binning, histograms), idx, binning)
@@ -667,7 +671,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     fig.js_on_event(Tap, CustomJS(args={"clicks": clicks}, code=_CLICK_JS))
 
     def on_click(attr, old, new):
-        if not new["x"] or not controls.in_gene_view() or regions_panel.edit_toggle.value:
+        if not new["x"] or not controls.in_gene_view() or tool_state["active"] not in ("pan", "zoom"):
             return  # (clicks while editing region outlines are for the outlines)
         genes = top_genes_at(new["x"][0], new["y"][0], CLICK_GENES)
         if genes:
@@ -773,6 +777,36 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         get_hex_width=lambda: bin_factor() if bin_toggle.value else None,
     )
     state.regions = regions_panel.regions
+    regions_panel.regions.history = state.history
+
+    def positions():
+        """(obs rows drawn, their positions) of what's shown."""
+        sample = sample_select.value
+        return dataset.sample_indices(sample), np.asarray(dataset.sample_coords(sample), dtype=float)[:, :2]
+
+    def field_values():
+        return canvas_field_values(controls, dataset.adata)
+
+    canvas_tools = SpatialTools(SimpleNamespace(
+        fig=fig, state=state, dataset=dataset, history=state.history, regions=regions_panel.regions,
+        panel=regions_panel, get_sample=lambda: sample_select.value, positions=positions,
+        recolor=lambda: recolor_only(), coords=lambda: regions_mod.SPATIAL, projection=lambda: None,
+        field_values=field_values, message=lambda text: hooks["message"](text),
+        active_tool=lambda: tool_state["active"], here=lambda: regions_panel.regions.in_sample(sample_select.value),
+        source=source, poly_edit=regions_panel.poly_edit,
+        lattice_spacing=lambda sample: dataset.sample_lattice(sample).spacing,
+        um_per_unit=lambda sample: dataset.sample_um_per_unit(sample),
+        redraw_moved=lambda sample: on_alignment(sample),
+    ))
+
+    def on_erase():
+        geom_cache.clear()
+        with pn.io.hold():
+            regions_panel.regions.refresh_cells()
+            update_hex_filter_info()
+            redraw_full(sample_select.value)
+
+    state.erase_listeners.append(on_erase)
     group_de = GroupDEPanel(state, get_dataset, color_by_genes,
                             get_hex_width=lambda: bin_factor() if bin_toggle.value else None)
     group_de.update_hex_width()
@@ -1038,6 +1072,19 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     fig.on_change("inner_width", on_plot_resize)
     fig.on_change("inner_height", on_plot_resize)
 
+    def redraw_all():
+        """All samples side by side, laid out again (a sample was hidden, shown or moved in the order)."""
+        geom_cache.pop(ALL_SAMPLES, None)
+        refit_grid()
+        with pn.io.hold():
+            fit_view(ALL_SAMPLES)
+            update_bg_image()
+            regions_panel.refresh()
+            canvas_tools.on_sample_change()
+            redraw_full(ALL_SAMPLES)
+
+    samples_panel = SamplesPanel(state, dataset, sample_select, regions_panel.regions, redraw_all, hooks)
+
     async def on_sample_change(event):
         sample_position.object = _sample_position(event.new, dataset.sample_ids)
         if event.new == ALL_SAMPLES:
@@ -1062,6 +1109,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
                 update_scale_bar()
                 controls.update_category_counts()
                 regions_panel.refresh()
+                canvas_tools.on_sample_change()
                 show_aligned_image(event.new)
                 redraw_full(event.new)
 
@@ -1215,7 +1263,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     def figure_spec() -> figure_export.FigureSpec | None:
         """What the canvas shows right now: the markers in view (bins and zoomed-in
         cells, as drawn), the legend for their colors, the regions and the image."""
-        box = view_box()
+        box = canvas_tools.export_box() or view_box()
         if box is None:
             return None
         x0, x1, y0, y1 = box
@@ -1236,10 +1284,11 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
             codes.append(np.asarray(data["hv_code"])[keep])
         spec = figure_export.FigureSpec(box, layers, alpha=cell_opacity.value,
                                         um_per_unit=dataset.sample_um_per_unit(sample_select.value))
+        canvas_tools.figure_extras(spec)
         add_coloring(spec, controls, dataset, codes)
         if regions_panel.show_outlines.value:
             spec.regions = [(r.name, r.color, r.polygons)
-                            for r in regions_panel.regions.in_sample(sample_select.value) if r.polygons]
+                            for r in regions_panel.regions.in_sample(sample_select.value) if r.polygons and r.visible]
         if len(bg_source.data["image"]):
             img = np.ascontiguousarray(bg_source.data["image"][0])
             d = bg_source.data
@@ -1291,8 +1340,11 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
 
     def on_export_html(event):
         current = [w["pathway"].value for w in controls.channel_widgets.values() if w["pathway"].value]
+        ids = set(dataset.sample_ids)
+        crop = ({k: v for k, v in canvas_tools.boxes.items() if k in ids} if canvas_tools.export_crop.value else {})
         state.html_export.open(dataset, state.pathways, list(regions_panel.regions.items),
-                               controls.field_select.value, current)
+                               controls.field_select.value, current, crop=crop,
+                               texts={k: v for k, v in canvas_tools.texts.items() if k in ids})
 
     export_html_button.on_click(on_export_html)
     # The pieces, for the editor frame (shell.py) to place.
@@ -1309,7 +1361,8 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         leiden_items=leiden_items, typing_items=typing_items, prepare_typing=prepare_typing,
         save_controls=save_controls, save_figure_status=save_figure_status,
         save_h5ad_button=save_h5ad_button, save_h5ad_status=save_h5ad_status,
-        export_html_button=export_html_button,
+        export_html_button=export_html_button, canvas_tools=canvas_tools, tool_state=tool_state,
+        samples_panel=samples_panel,
     )
 
 

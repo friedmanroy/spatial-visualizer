@@ -24,6 +24,7 @@ import numpy as np
 import panel as pn
 import scipy.sparse as sp
 
+from . import session_log
 from . import add_samples, cell_cycle, clustering, embeddings, hexbin, prepool, windows, xenium
 from . import scale as scale_mod
 from . import pathways as pathways_mod
@@ -498,6 +499,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
             await _load(parts[holder["lead"]][0])
 
     async def _load(path: str):
+        session_log.action(f"load: {path}")
         try:
             if xenium.is_xenium(path):
                 busy.step("Reading the Xenium output folder")

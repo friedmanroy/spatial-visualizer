@@ -232,6 +232,12 @@ class Dataset:
         # How many spots the load page pooled the hexagons standing in for them from
         # (prepool), or None if the file's own spots are shown.
         self.pooled_from: int | None = None
+        # Cells erased on the canvas (the Eraser): left out of every sample, view and export
+        # until shown again. None: none erased.
+        self.hidden: np.ndarray | None = None
+        self._split_indices: dict[str, np.ndarray] = {}  # each sample's cells, erased ones included
+        # Samples left out of the side-by-side view (ALL_SAMPLES): the Samples panel's eyes.
+        self.hidden_samples: set[str] = set()
         self._var_upper_lookup: dict[str, str] | None = None
         self._variable_ranking: np.ndarray | None = None  # var indices, most variable first
         self._top_genes_cache: dict[tuple, np.ndarray] = {}
@@ -331,6 +337,9 @@ class Dataset:
             self._lattice_cache = {}
             self._binning_cache = {}
             self._grid = self._grid_indices = None
+            self._split_indices = indices
+            if self.hidden is not None:
+                indices = {s: idx[~self.hidden[idx]] for s, idx in indices.items()}
             self.sample_col, self.sample_ids, self._sample_indices = colname, sample_ids, indices
 
     def rename_samples(self, names: dict[str, str]) -> str | None:
@@ -371,6 +380,8 @@ class Dataset:
                 obs[col] = values.cat.rename_categories([mapping.get(c, c) for c in values.cat.categories])
             rename = lambda s: mapping.get(s, s)
             self._sample_indices = {rename(k): v for k, v in self._sample_indices.items()}
+            self._split_indices = {rename(k): v for k, v in self._split_indices.items()}
+            self.hidden_samples = {rename(k) for k in self.hidden_samples}
             self._lattice_cache = {rename(k): v for k, v in self._lattice_cache.items()}
             with self._binning_lock:
                 self._binning_cache = {(rename(k[0]), *k[1:]): v for k, v in self._binning_cache.items()}
@@ -390,7 +401,7 @@ class Dataset:
         if sample_id == ALL_SAMPLES:
             with self.split_lock:
                 if self._grid_indices is None:
-                    self._grid_indices = np.concatenate([self._sample_indices[s] for s in self.sample_ids])
+                    self._grid_indices = np.concatenate([self._sample_indices[s] for s in self.grid_samples()])
                 return self._grid_indices
         return self._sample_indices[sample_id]
 
@@ -422,7 +433,7 @@ class Dataset:
             if self._grid is None:
                 largest = self.largest_sample()
                 factor = self.analysis_width or self.default_hex_factor()
-                self._grid = sample_grid.layout([(s, self.sample_coords(s)) for s in self.sample_ids],
+                self._grid = sample_grid.layout([(s, self.sample_coords(s)) for s in self.grid_samples()],
                                                 factor * self.sample_lattice(largest).spacing,
                                                 n_cols=self._grid_cols)
             return self._grid
@@ -431,7 +442,7 @@ class Dataset:
         """Picks the side-by-side layout's number of columns for a plot of this width /
         height; whether that changed the layout (dropping what was measured on it)."""
         with self.split_lock:
-            _, sizes = sample_grid.extents([(s, self.sample_coords(s)) for s in self.sample_ids])
+            _, sizes = sample_grid.extents([(s, self.sample_coords(s)) for s in self.grid_samples()])
             cols = sample_grid.best_columns(sizes, aspect)
             if cols == self._grid_cols:
                 return False
@@ -440,6 +451,52 @@ class Dataset:
                 return False
         self.forget_sample_geometry(ALL_SAMPLES)
         return True
+
+    def set_hidden(self, mask: np.ndarray | None):
+        """Erases the cells where `mask` (over all obs) is True, showing every other cell
+        again: they're left out of every sample from then on."""
+        with self.split_lock:
+            self.hidden = None if mask is None or not mask.any() else np.asarray(mask, dtype=bool)
+            base = self._split_indices
+            self._sample_indices = {s: (idx if self.hidden is None else idx[~self.hidden[idx]])
+                                    for s, idx in base.items()}
+            with self._binning_lock:
+                self._lattice_cache = {}
+                self._binning_cache = {}
+                self._level_cache = {}
+            self._grid = self._grid_indices = None
+
+    def grid_samples(self) -> list[str]:
+        """The samples shown side by side: all but those hidden (all of them if every one is)."""
+        shown = [s for s in self.sample_ids if s not in self.hidden_samples]
+        return shown or list(self.sample_ids)
+
+    def set_sample_hidden(self, sample: str, hidden: bool):
+        """Leaves the sample out of (or puts it back in) the side-by-side view."""
+        with self.split_lock:
+            if hidden:
+                self.hidden_samples.add(sample)
+            else:
+                self.hidden_samples.discard(sample)
+            self._grid = self._grid_indices = None
+        self.forget_sample_geometry(ALL_SAMPLES)
+
+    def visible_cells(self) -> np.ndarray:
+        """The obs rows not erased."""
+        n = self.adata.n_obs
+        return np.arange(n) if self.hidden is None else np.flatnonzero(~self.hidden)
+
+    def reorder_samples(self, order: list[str]):
+        """Puts the samples in this order: in the sample picker and side by side."""
+        if sorted(order) != sorted(self.sample_ids) or order == self.sample_ids:
+            return
+        with self.split_lock:
+            col = self.sample_col
+            if col is not None and isinstance(self.adata.obs[col].dtype, pd.CategoricalDtype):
+                self.adata.obs[col] = self.adata.obs[col].cat.reorder_categories(order)
+            self.sample_ids = list(order)
+            self._grid = self._grid_indices = None
+        self.forget_sample_geometry(ALL_SAMPLES)
 
     def forget_sample_geometry(self, sample_id: str):
         """Drops whatever was measured on a sample's positions (they just changed), and
@@ -791,5 +848,9 @@ class AppState:
         self.image_listeners: list = []
         # () -> None: builds the viewer's tabs anew, on state.spatial (set by the app).
         self.rebuild_viewer = None
+        from .history import History  # (light; kept here so state has no other new imports)
+        self.history = History()  # undo / redo of the canvas's editing tools
+        # Called with no arguments after cells are erased or shown again (dataset.hidden).
+        self.erase_listeners: list = []
         # The sample the Spatial tab opens on, if not the first (e.g. one just added).
         self.start_sample: str | None = None

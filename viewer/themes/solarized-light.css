@@ -28,3 +28,7 @@
   --sv-note-text: #7a5c00;
   --sv-note-bg: #f5e7b8;
 }
+
+/* Compact buttons, so the menu, options and tool bars fit at standard window sizes. */
+.bk-btn { padding: 3px 8px; }
+.bk-btn-group > .bk-btn { padding: 3px 7px; }
