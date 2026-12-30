@@ -2,8 +2,9 @@
 other obsm entry), in 2-D or 3-D, colored like the Spatial tab, with lasso selections
 compared by differential expression.
 
-The main view for single-cell data (no spatial coordinates); for spatial data, an extra
-tab showing the same cells on their embeddings.
+The main view for single-cell data (no spatial coordinates). For spatial data it's the
+editor frame's Single cell view (shell.py): given the frame's `shared` pieces, it colors with
+the frame's Color by panel and returns its parts for the frame to place.
 
 3-D: the browser turns the points itself while dragging (each point's position in a unit
 cube is sent once; _PROJECT_JS projects them), and only sends the final angles back, which
@@ -16,13 +17,14 @@ import html
 import os
 import re
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import panel as pn
 from bokeh.events import Pan, PanEnd, PanStart, SelectionGeometry, Tap
-from bokeh.models import (Arrow, ColumnDataSource, CustomJS, LabelSet, LassoSelectTool, NormalHead,
-                          PanTool, WheelZoomTool)
+from bokeh.models import (Arrow, BooleanFilter, CDSView, ColumnDataSource, CustomJS, LabelSet, LassoSelectTool,
+                          NormalHead, PanTool, WheelZoomTool)
 from bokeh.plotting import figure
 
 from . import clustering, de, embeddings, figure_export, hover, spatial_plot, themes
@@ -133,7 +135,10 @@ def _default_point_size(n: int) -> float:
     return 6.0 if n < 5_000 else 4.0 if n < 50_000 else 2.5 if n < 300_000 else 1.5
 
 
-def build_embedding_page(state) -> pn.viewable.Viewable:
+def build_embedding_page(state, shared=None):
+    """The page (single-cell data), or - given the editor frame's `shared` pieces (controls: its
+    ColorControls; color_listeners: called on each recolor; sample_cells: () -> the cells of the
+    sample shown, or None for all) - the Single cell view's parts, for the frame to place."""
     ds = state.spatial
     adata = ds.adata
     n = adata.n_obs
@@ -228,8 +233,10 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
     zeros = np.zeros(n, dtype=np.float32)
     source = ColumnDataSource(data={"x": zeros, "y": zeros, "e0": zeros, "e1": zeros, "e2": zeros,
                                     "fill_color": np.full(n, GRAY_RGBA, dtype=np.uint32), **hover.empty_columns(n)})
+    # Which cells are drawn: all, or (in the frame) the sample picked in its options bar.
+    shown_cells = BooleanFilter(booleans=None)
     points = fig.scatter("x", "y", source=source, size=point_size.value, fill_color="fill_color",
-                         line_color=None, fill_alpha=opacity.value)
+                         line_color=None, fill_alpha=opacity.value, view=CDSView(filter=shown_cells))
     # The view frames these two corners (the embedding's extent, or the 3-D unit cube), so
     # turning the points in 3-D never moves it.
     bounds = ColumnDataSource(data={"x": [0.0, 1.0], "y": [0.0, 1.0]})
@@ -341,7 +348,13 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
         selections_panel.refresh_outlines()
         refresh_header()
 
+    # In the frame, only the view shown recolors; the other catches up when it's switched to.
+    activity = {"active": shared is None, "stale": False}
+
     def recolor():
+        if not activity["active"]:
+            activity["stale"] = True
+            return
         colors, hover_cols, meta, _ = controls.render()
         source.data["fill_color"] = selections_panel.mask_colors(colors)
         for col, values in hover_cols.items():
@@ -352,14 +365,19 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
     def refresh_header():
         key = view["key"]
         if key is None:
-            header.object = ("<i>No embedding to show yet: compute one (PCA, UMAP or t-SNE) in the sidebar.</i>")
+            where = "in the sidebar" if shared is None else "with Tools → Compute embedding"
+            header.object = f"<i>No embedding to show yet: compute one (PCA, UMAP or t-SNE) {where}.</i>"
             return
         header.object = ""
 
     def get_dataset():
         return ds
 
-    controls = ColorControls(get_dataset, lambda: state.pathways, on_change=recolor, busy=state.busy)
+    if shared is None:
+        controls = ColorControls(get_dataset, lambda: state.pathways, on_change=recolor, busy=state.busy)
+    else:
+        controls = shared.controls
+        shared.color_listeners.append(recolor)
 
     def color_by_genes(genes: list[str]):
         with pn.io.hold():
@@ -587,7 +605,8 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
             controls.refresh_field_options(col)
 
     state.field_listeners.append(on_field_elsewhere)
-    state.pathway_listeners.append(controls.refresh_pathway_options)
+    if shared is None:  # (the frame's controls are kept up to date by the spatial view)
+        state.pathway_listeners.append(controls.refresh_pathway_options)
 
     def on_gene_filter(gene_filter):
         if own_clustering:  # (otherwise the Spatial tab sets it)
@@ -691,9 +710,10 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
             pass
 
     # -- layout ------------------------------------------------------------------------------
-    controls.refresh_for_dataset()
-    if ds.celltype_results:
-        controls.refresh_field_options(list(ds.celltype_results.values())[-1].column, select=True)
+    if shared is None:
+        controls.refresh_for_dataset()
+        if ds.celltype_results:
+            controls.refresh_field_options(list(ds.celltype_results.values())[-1].column, select=True)
     embedding_card = Collapsible(
         embed_select, dims, pn.Row(comp_x, comp_y, comp_z, margin=0),
         pn.pane.HTML("<b>Dragging on the plot</b>", margin=(6, 5, 0, 5), styles={"font-size": "13px"}),
@@ -704,7 +724,8 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
         compute_status, params_card, point_size, opacity,
         title="Embedding", collapsed=False,
     )
-    controls.layout.min_height = _MIN_COLORING_HEIGHT
+    if shared is None:
+        controls.layout.min_height = _MIN_COLORING_HEIGHT
     sidebar = pn.Column(embedding_card, controls.layout, selections_panel.card, group_de.card, *sidebar_cards,
                         width=380, sizing_mode="stretch_height", scroll=True)
     use_drag_mode()
@@ -818,6 +839,41 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
         header_row.append(save_btn)
         header_items.append(save_status)
     header_items.insert(0, pn.Row(*header_row, sizing_mode="stretch_width", margin=0))
+    if shared is not None:
+        fig.toolbar_location = "left"  # (the frame's tool column)
+
+        def show_sample():
+            """Draws only the sample picked in the frame (all of them: every cell)."""
+            cells = shared.sample_cells()
+            if cells is None:
+                shown_cells.booleans = None
+            else:
+                mask = np.zeros(n, dtype=bool)
+                mask[cells] = True
+                shown_cells.booleans = mask.tolist()
+
+        def set_active(active: bool):
+            """The frame switched to (True) or away from this view."""
+            activity["active"] = active
+            if active:
+                with pn.io.hold():
+                    show_sample()
+                    if activity["stale"]:
+                        activity["stale"] = False
+                        recolor()
+
+        show_sample()
+        compute_row = pn.Row(pca_btn, umap_btn, tsne_btn, sizing_mode="stretch_width", margin=0)
+        return SimpleNamespace(
+            bokeh_pane=pn.pane.Bokeh(fig, sizing_mode="stretch_both"), header=header,
+            embed_select=embed_select, dims=dims, comps=[comp_x, comp_y, comp_z], drag_mode=drag_mode,
+            reset_btn=reset_btn, compute_items=[compute_heading, compute_on, compute_row, compute_status, params_card],
+            turntable_items=[tt_direction, tt_seconds, pn.Row(tt_format, tt_button, sizing_mode="stretch_width",
+                                                              margin=0), tt_status],
+            display_items=[point_size, opacity], selections_card=selections_panel.card,
+            save_controls=save_fig_controls, save_status=save_fig_status, set_active=set_active,
+            show_sample=show_sample, is3d=is3d, select_embedding=refresh_embedding_options,
+        )
     plot_area = pn.Column(*header_items, pn.pane.Bokeh(fig, sizing_mode="stretch_both"),
                           sizing_mode="stretch_both", margin=0)
     return pn.Row(sidebar, plot_area, sizing_mode="stretch_both")

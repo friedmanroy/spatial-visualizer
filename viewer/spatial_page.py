@@ -1289,6 +1289,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     # The pieces, for the editor frame (shell.py) to place.
     return SimpleNamespace(
         dataset=dataset, fig=fig, bokeh_pane=bokeh_pane, plot_header=plot_header, view_box=view_box,
+        recolor=recolor_only,
         fit_view=fit_view, hooks=hooks,
         prev_btn=prev_btn, sample_select=sample_select, sample_position=sample_position, next_btn=next_btn,
         show_all_btn=show_all_btn,

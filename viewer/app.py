@@ -79,12 +79,12 @@ def build() -> pn.viewable.Viewable:
                      "Align image": build_alignment_page(state)}
             # The cells on their embeddings too - unless the load page pooled them into hexagons,
             # which stand in for them everywhere. Built the first time it's opened.
-            pages = {}
+            single_cell = None
             if ds.analysis_width is None and ds.pooled_from is None:
-                pages["Single cell"] = lambda: build_embedding_page(state)
+                single_cell = lambda shared: build_embedding_page(state, shared)  # noqa: E731
             root.sizing_mode = "stretch_both"
             root.styles = {"position": "relative"}
-            root[:] = [build_shell(build_spatial_page(state), state, pages, tools)]
+            root[:] = [build_shell(build_spatial_page(state), state, single_cell, tools)]
             return
         # Single-cell data: no positions, so no Spatial or Align image tab.
         tabs = pn.Tabs(

@@ -198,6 +198,20 @@ later option.
 
 ## Phase 1b: one canvas, two views (Spatial, Single cell)
 
+**In progress, in steps that each leave the app working:**
+1. **Done:** for spatial files, Single cell is a view of the frame. A Spatial | Single cell switch
+   sits in the options bar, with the embedding picker, 2D/3D, components, Pan/Lasso/Rotate and
+   Reset next to it. Both views color through the one Color by panel; only the view shown
+   recolors, the other catches up when switched to. The sample picker filters the cells in both.
+   Compute embedding and Save turntable video are dialogs. Each view keeps its own Regions and
+   Display panels. Unlike the design below, the two views are still two Bokeh figures swapped in
+   the canvas area, not one figure with swapped coordinates (`coords.py`): the embedding view's
+   3-D projection lives in its own figure, and swapping figures kept both working unchanged.
+2. Lasso selections become Single cell regions, in the same Regions panel, DE dialog and .h5ad
+   export as spatial regions (replacing `embedding_page`'s separate selections code).
+3. Single-cell files (no spatial coordinates) open in the frame too, with Spatial greyed out.
+4. Data pooled into hexagons gets a Single cell view of its hexagons.
+
 The Single cell tab (`embedding_page.py`, about 1,100 lines) has its own figure, coloring,
 lasso, selections and DE. In this phase it **merges into the main canvas** as a second
 coordinate system instead of becoming a dialog.
