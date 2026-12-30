@@ -7,20 +7,24 @@ draw regions and compare them.
 
 ## Install and start
 
-### Windows and macOS (no Python needed)
+### Windows, macOS and Linux (no Python needed)
 
 1. Download the zip for your computer from the
    [Releases page](https://github.com/friedmanroy/spatial-visualizer/releases) (newest at the
-   top): `spatial-visualizer-vX.Y.Z-windows.zip` or `...-mac.zip`. Unzip it anywhere.
+   top): `spatial-visualizer-vX.Y.Z-windows.zip`, `...-mac.zip` or `...-linux.zip`. Unzip it
+   anywhere.
 2. Double-click the launcher inside:
    - **Windows:** `Start Spatial Visualizer (Windows).bat`
    - **macOS:** `Start Spatial Visualizer (Mac).command`
+   - **Linux:** `Start Spatial Visualizer (Linux).desktop` (or run
+     `./"Start Spatial Visualizer (Linux).sh"` in a terminal)
 3. The app opens in your browser. The **first start takes a few minutes** (it downloads what it
    needs); later starts are quick. Closing the browser tab stops the app.
 
-Works on 64-bit Windows 10/11 and on **Macs with Apple silicon (M1 or later) running macOS 15
-or newer**. Intel Macs and older macOS versions aren't supported: some of the packages the app
-needs aren't available for them.
+Works on 64-bit Windows 10/11, on **Macs with Apple silicon (M1 or later) running macOS 15
+or newer**, and on 64-bit (x86-64 or ARM) Linux from 2019 or later (glibc 2.28+). Intel Macs
+and older macOS versions aren't supported: some of the packages the app needs aren't available
+for them.
 
 **The first time only**, the system may block the launcher:
 
@@ -29,10 +33,20 @@ needs aren't available for them.
   Open Anyway**). If that doesn't work, open **Terminal**, type `source ` (with a space), drag
   `install_vis.bash` from the folder into the window and press Enter.
 - **Windows** - "Windows protected your PC": click **More info -> Run anyway**.
+- **Linux** - if double-clicking opens the `.desktop` file as text or does nothing, right-click
+  it and choose **Allow Launching** (or **Properties -> Permissions -> Allow executing**). If
+  your file manager won't run it at all, start the `.sh` file from a terminal once: after that
+  **Spatial Visualizer** is in your applications menu, and starts from there. For the
+  **Browse...** buttons, install `zenity` (`sudo apt install zenity`, `sudo dnf install
+  zenity`, ...) - without it you can still type or paste file paths.
 
-### Linux
+**Updating:** **Help -> Check for updates...** in the app finds a newer release and, if you
+agree, installs it in the same folder (your saved choices in `cache/` stay). Then restart the
+app with the launcher.
 
-There's no Linux zip; run the app from its source with [uv](https://docs.astral.sh/uv/):
+### Linux, from the source
+
+Or run the app from its source with [uv](https://docs.astral.sh/uv/):
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -47,9 +61,7 @@ cd spatial-visualizer && uv run --frozen --managed-python --python 3.13 spatial-
 ```
 
 (Instead of `git clone`, you can download **Source code (zip)** from the Releases page.) Use
-the last command to start the app again later. For the **Browse...** buttons, install `zenity`
-(`sudo apt install zenity`, `sudo dnf install zenity`, ...) - without it you can still type or
-paste file paths. Needs a 64-bit (x86-64 or ARM) distribution from 2019 or later (glibc 2.28+).
+the last command to start the app again later, and `git pull` to update it.
 
 ### From source, for developers
 
@@ -83,8 +95,8 @@ python st_visualizer.py               # or: spatial-visualizer
    **Single cell** tab.
 
 Your choices (colors, sample column, drawn regions, image alignments) are remembered per file
-in the `cache/` folder next to the app. To keep them when updating to a newer zip, copy
-`cache/` into the new folder.
+in the `cache/` folder next to the app. **Help -> Check for updates...** keeps them; if you
+unzip a newer version yourself instead, copy `cache/` into the new folder.
 
 ## Features
 
@@ -141,8 +153,8 @@ uv run --frozen spatial-visualizer export-html data.h5ad -o data.html --hexagons
 Use `--max-size 50` instead of `--hexagons` to keep the file under 50 MB. Run with `--help` for the
 other options: the sample column, coordinates, layer, normalization, a pathways file, and only some
 fields, pathways or samples. From the downloaded zips, run it in a terminal inside the unzipped
-folder, after starting the app once with the launcher, with `uv/mac-arm64/uv` (macOS) or
-`uv\windows\uv.exe` (Windows) in place of `uv`.
+folder, after starting the app once with the launcher, with `uv/mac-arm64/uv` (macOS),
+`uv\windows\uv.exe` (Windows) or `uv/linux-x64/uv` (Linux) in place of `uv`.
 
 <details>
 <summary>More detail on hexagons, normalization and cell typing</summary>
@@ -190,7 +202,7 @@ from there). `uv.lock` pins everything they pull in; the launchers install exact
 (`uv run --frozen`), so after changing dependencies run `uv lock` and commit `uv.lock`.
 
 **Releasing** - pushing a tag that matches `version` in `pyproject.toml` makes the
-[release workflow](.github/workflows/release.yml) build the Windows and macOS zips (source,
+[release workflow](.github/workflows/release.yml) build the Windows, macOS and Linux zips (source,
 `uv.lock`, launcher and a standalone uv) and publish them on the Releases page:
 
 1. Set `version = "X.Y.Z"` in `pyproject.toml` and run `uv lock`.
@@ -204,6 +216,7 @@ st_visualizer.py        entry point (python st_visualizer.py)
 pyproject.toml          package metadata and pinned dependencies
 uv.lock                 exact versions of every package, used by the launchers
 Start Spatial Visualizer (Mac).command / (Windows).bat   double-click launchers
+Start Spatial Visualizer (Linux).desktop / (Linux).sh     Linux launcher (the .desktop runs the .sh)
 install_vis.bash        one-time macOS setup if the launcher is blocked
 viewer/
   cli.py                starts the server

@@ -1,8 +1,9 @@
 # Builds the download zips and publishes them as a GitHub Release whenever a version tag
 # (v0.2.0, v1.0.0, ...) is pushed. See "Releasing a new version" in the README.
 #
-# Each zip holds the app's source at that tag (git archive: tracked files only), uv.lock,
-# its platform's double-click launcher (plus install_vis.bash on macOS), and a standalone
+# Each zip (Windows, macOS, Linux) holds the app's source at that tag (git archive: tracked
+# files only), uv.lock, its platform's double-click launcher (plus install_vis.bash on macOS,
+# and on Linux the script the .desktop launcher runs), and a standalone
 # uv binary - so users need no Python and no uv install, and the first launch installs
 # exactly the locked package versions.
 name: Release
@@ -41,25 +42,43 @@ jobs:
           curl -LsSf -o uv-dl/win.zip "$base/uv-x86_64-pc-windows-msvc.zip"
           curl -LsSf -o uv-dl/mac-arm64.tar.gz "$base/uv-aarch64-apple-darwin.tar.gz"
           curl -LsSf -o uv-dl/mac-x64.tar.gz "$base/uv-x86_64-apple-darwin.tar.gz"
+          curl -LsSf -o uv-dl/linux-x64.tar.gz "$base/uv-x86_64-unknown-linux-gnu.tar.gz"
+          curl -LsSf -o uv-dl/linux-arm64.tar.gz "$base/uv-aarch64-unknown-linux-gnu.tar.gz"
 
-          # Windows: the source + uv\windows\uv.exe, without the Mac launcher / installer
+          # Windows: the source + uv\windows\uv.exe, without the Mac and Linux launchers
           git archive --format=tar --prefix="$name/" HEAD | tar -x -C dist
-          rm "dist/$name/Start Spatial Visualizer (Mac).command" "dist/$name/install_vis.bash"
+          rm "dist/$name/Start Spatial Visualizer (Mac).command" "dist/$name/install_vis.bash" \
+             "dist/$name/Start Spatial Visualizer (Linux).sh" "dist/$name/Start Spatial Visualizer (Linux).desktop"
           mkdir -p "dist/$name/uv/windows"
           unzip -q -j uv-dl/win.zip uv.exe -d "dist/$name/uv/windows"
           (cd dist && zip -qr "$name-windows.zip" "$name")
           rm -rf "dist/$name"
 
           # macOS: the source + uv for Apple silicon and Intel (the launcher picks one),
-          # without the Windows launcher
+          # without the Windows and Linux launchers
           git archive --format=tar --prefix="$name/" HEAD | tar -x -C dist
-          rm "dist/$name/Start Spatial Visualizer (Windows).bat"
+          rm "dist/$name/Start Spatial Visualizer (Windows).bat" \
+             "dist/$name/Start Spatial Visualizer (Linux).sh" "dist/$name/Start Spatial Visualizer (Linux).desktop"
           for arch in mac-arm64 mac-x64; do
             mkdir -p "dist/$name/uv/$arch"
             tar -xzf "uv-dl/$arch.tar.gz" -C "dist/$name/uv/$arch" --strip-components=1 --wildcards '*/uv'
           done
           chmod +x "dist/$name"/uv/mac-*/uv "dist/$name/Start Spatial Visualizer (Mac).command"
           (cd dist && zip -qr "$name-mac.zip" "$name")
+          rm -rf "dist/$name"
+
+          # Linux: the source + uv for x86-64 and ARM (the launcher picks one), without the
+          # Windows and Mac launchers
+          git archive --format=tar --prefix="$name/" HEAD | tar -x -C dist
+          rm "dist/$name/Start Spatial Visualizer (Windows).bat" \
+             "dist/$name/Start Spatial Visualizer (Mac).command" "dist/$name/install_vis.bash"
+          for arch in linux-x64 linux-arm64; do
+            mkdir -p "dist/$name/uv/$arch"
+            tar -xzf "uv-dl/$arch.tar.gz" -C "dist/$name/uv/$arch" --strip-components=1 --wildcards '*/uv'
+          done
+          chmod +x "dist/$name"/uv/linux-*/uv "dist/$name/Start Spatial Visualizer (Linux).sh" \
+                   "dist/$name/Start Spatial Visualizer (Linux).desktop"
+          (cd dist && zip -qr "$name-linux.zip" "$name")
           rm -rf "dist/$name"
 
       - name: Publish the release

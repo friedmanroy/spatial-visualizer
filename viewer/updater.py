@@ -47,9 +47,10 @@ LATEST_URL = os.environ.get("SPATIAL_VISUALIZER_UPDATE_URL",
 APP_DIR = Path(__file__).resolve().parent.parent
 #: never touched by an update, even if a release had them
 PROTECTED = {"cache", ".venv", "data", ".git", ".update-staging", ".update-backup", ".update-download"}
-#: files that must stay runnable on macOS (zips can lose the flag)
+#: files that must stay runnable on macOS and Linux (zips can lose the flag)
 _EXECUTABLES = ("Start Spatial Visualizer (Mac).command", "install_vis.bash", "uv/mac-arm64/uv",
-                "uv/mac-x64/uv")
+                "uv/mac-x64/uv", "Start Spatial Visualizer (Linux).sh",
+                "Start Spatial Visualizer (Linux).desktop", "uv/linux-x64/uv", "uv/linux-arm64/uv")
 _TIMEOUT_S = 30
 _USER_AGENT = "spatial-visualizer-updater"
 
@@ -88,6 +89,8 @@ def zip_suffix() -> str | None:
         return "-mac.zip"
     if sys.platform == "win32":
         return "-windows.zip"
+    if sys.platform.startswith("linux"):
+        return "-linux.zip"
     return None
 
 
@@ -101,7 +104,7 @@ def why_not_updatable(app_dir: Path = APP_DIR) -> str | None:
         return ("This copy was installed as a package, not unzipped from a release: update it "
                 "the way it was installed (e.g. <code>pip install --upgrade</code>).")
     if zip_suffix() is None:
-        return ("There's no release zip for this system: download the new source from the "
+        return ("There's no release zip for this system: download the new version from the "
                 f"<a href='https://github.com/{REPO}/releases' target='_blank'>Releases page</a>.")
     if not os.access(app_dir, os.W_OK):
         return f"The app's folder ({app_dir}) can't be written to."
@@ -128,7 +131,9 @@ def latest_release() -> Release:
     except Exception as exc:
         raise UpdateError(f"Couldn't reach GitHub to look for a new version ({exc}).") from exc
     tag = str(info.get("tag_name", ""))
-    suffix = zip_suffix() or ""
+    suffix = zip_suffix()
+    if suffix is None:
+        raise UpdateError("There's no release zip for this system.")
     assets = [a for a in info.get("assets", []) if str(a.get("name", "")).endswith(suffix)]
     if not tag or not assets:
         raise UpdateError(f"The latest release ({tag or 'unnamed'}) has no zip for this system.")
