@@ -25,6 +25,7 @@ from . import cache, themes, windows
 from .collapsible import Collapsible
 from .dialog import Dialog
 from . import session_log
+from .update_dialog import UpdateDialog
 from .shortcuts import Keys, ShortcutsEditor, pretty
 from .tools import ToolColumn, held
 from .state import ALL_SAMPLES
@@ -186,6 +187,8 @@ class _Frame:
             "de": Dialog("Differential expression", self.region_de_slot, main.group_de_card, width=520),
             "about": Dialog("About", about, width=380),
         })
+        self.updates = UpdateDialog(state)
+        self.dialogs["updates"] = self.updates.dialog
         if single_cell is not None:
             self.dialogs["compute"] = Dialog("Compute embedding", width=420)
             self.dialogs["turntable"] = Dialog("Save turntable video", width=380)
@@ -459,7 +462,7 @@ class _Frame:
                       "Leiden clustering…", *(["Align image…"] if "Align image" in d else [])],
             "Analysis": ["Cell typing…", "Differential expression…"],
             "Window": self._window_items(),
-            "Help": ["About"],
+            "Help": ["Check for updates…", None, "About"],
         }
 
     def _window_items(self) -> list:
@@ -565,6 +568,8 @@ class _Frame:
             self._refresh_window_menu()
         elif item == "About":
             self.dialogs["about"].show()
+        elif item == "Check for updates…":
+            await self.updates.check()
 
     def _refresh_window_menu(self):
         self.menu_buttons["Window"].items = [(i, i) if i else None for i in self._window_items()]

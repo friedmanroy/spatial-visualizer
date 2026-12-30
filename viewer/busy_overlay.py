@@ -102,6 +102,13 @@ class BusyOverlay:
                 self._done.append((self._current[0], now - self._current[1]))
             self._current = (text, now)
 
+    def relabel(self, text: str):
+        """Changes what the current stage says (e.g. a download's progress), keeping its
+        start time; starts it if there's none. Thread-safe."""
+        text = text.rstrip(".…")
+        with self._lock:
+            self._current = (text, self._current[1] if self._current is not None else time.monotonic())
+
     async def step_now(self, text: str):
         """step(), and get it to the browser right away - for a stage that then runs
         synchronously on the event loop (which stops the timer from redrawing)."""
