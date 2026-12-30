@@ -171,7 +171,7 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
     auto_status = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 5), styles={"font-size": "13px"})
     hex_size = pn.widgets.EditableFloatSlider(name=hexbin.edge_label(dataset.um_per_unit), start=0.1, end=1.0, value=0.5,
                                               sizing_mode="stretch_width")
-    hex_size_hint = pn.pane.HTML("Starts at the Spatial tab's size. " + hexbin.edge_description(dataset.um_per_unit),
+    hex_size_hint = pn.pane.HTML("Starts at the canvas's size. " + hexbin.edge_description(dataset.um_per_unit),
                                  styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 5))
     opacity = pn.widgets.FloatSlider(name="Cell opacity (lower to see the image)", start=0.0, end=1.0,
                                      step=0.05, value=0.7, sizing_mode="stretch_width")
@@ -785,7 +785,7 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
         rec = alignment.records(dataset).get(sample)
         undo_btn.visible = rec is not None
         n = regions_here()
-        note = ("Moves this sample's cells for good (the Spatial tab, Save .h5ad) - the original "
+        note = ("Moves this sample's cells for good (the canvas, Export .h5ad) - the original "
                 "coordinates are kept as <code>obsm['spatial_original']</code>.")
         if rec is not None:
             note = f"Aligned to <b>{html.escape(rec[0])}</b>. Applying again replaces that. " + note
@@ -836,7 +836,7 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
         removed = state.regions.remove_sample(sample) if state.regions is not None else 0
         alignment.apply(dataset, sample, M, image_select.value)
         finish(sample, removed, f"Aligned <b>{html.escape(sample)}</b> to <b>{html.escape(image_select.value)}</b>"
-                                " - the Spatial tab now shows it on this image.")
+                                " - the canvas now shows it on this image.")
 
     def on_undo(event):
         if not confirmed(undo_btn, "Put the cells back where they were"):

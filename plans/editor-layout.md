@@ -262,6 +262,18 @@ out. Embeddings missing on load are offered through Tools → Compute embedding.
 
 ## Phase 2: the tabs become dialogs
 
+**Done, except for what waits on phase 1b.** Notes on what was built:
+- `dialog.py` is a small custom component (`FloatingBox`): dragged by its title bar, resized from
+  its corner, centered when first opened, kept where it was left for the session. A hidden one is
+  on the landing page, since the browser only learns a custom component from the first page.
+- Pathways, Cell type genes and Align image (modal) open as dialogs. They're still built when the
+  viewer opens, so their listeners work as before, but go into their dialog on first opening:
+  a table drawn while hidden gets its column widths wrong.
+- Every dialog from phase 1 (add/rename samples, save image, gene filter, Leiden, DE, About)
+  uses the same floating box and is non-modal.
+- Compute embedding and Save turntable video stay on the Single cell page until phase 1b makes
+  Single cell a view of the canvas.
+
 **A reusable `viewer/dialog.py`.**
 - A floating box inside the page: draggable by its title, resizable, with ✕.
 - It's in-page, like `DEDialog`, not a new browser window, so it shares the session and data.

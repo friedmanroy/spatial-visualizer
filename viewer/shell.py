@@ -2,9 +2,9 @@
 an options bar, the tool column left of the canvas, collapsible panels on the right, and a
 status bar.
 
-The menus open dialogs (dialog.Dialog) for what used to sit in the sidebar. Pathways, Cell
-types, Align image and Single cell still open as full pages, with a way back, until phase 2
-turns them into dialogs and phase 1b makes Single cell a view of the canvas.
+The menus open floating dialogs (dialog.Dialog) for what used to sit in the sidebar and for the
+old Pathways, Cell types and Align image tabs (phase 2). Single cell still opens as a full page,
+with a way back, until phase 1b makes it a view of the canvas.
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def _label(text: str, margin=(10, 4, 0, 8)) -> pn.pane.HTML:
 class _Frame:
     """Builds the frame and connects its menus and bars to the spatial page's pieces."""
 
-    def __init__(self, parts, state, pages: dict):
+    def __init__(self, parts, state, pages: dict, tools: dict):
         self.parts, self.state = parts, state
         self.message = pn.pane.HTML("", margin=(0, 10))
 
@@ -74,6 +74,14 @@ class _Frame:
             "de": Dialog("Differential expression", parts.region_de, parts.group_de_card, width=520),
             "about": Dialog("About", about, width=380),
         }
+        # The old tabs. Align image changes the coordinates everything is drawn in, so the
+        # canvas waits behind it until it's closed.
+        sizes = {"Pathways": dict(width=620, height=640), "Cell types": dict(width=1040, height=720),
+                 "Align image": dict(width=1280, height=820, modal=True)}
+        for name, content in tools.items():
+            title = "Cell type genes" if name == "Cell types" else name
+            # Put in the dialog when it first opens: drawn while hidden, its tables come out squeezed.
+            self.dialogs[name] = Dialog(title, build=lambda content=content: content, **sizes[name])
         parts.hooks["close"] = lambda name: self.dialogs[name].hide()
 
         # -- full pages (until phase 2): built the first time they're opened
@@ -105,16 +113,16 @@ class _Frame:
     # ---------------------------------------------------------------- menus
     def _menus(self) -> dict[str, list]:
         """Each menu's items (None: a separator); only what applies to the loaded data."""
-        p = self.pages
+        p, d = self.pages, self.dialogs
         return {
             "File": ["Open file… (new window)", "Add samples…", "Rename samples…", None,
                      "Save image…", "Export HTML…", "Export .h5ad…", None, "Settings…"],
-            "Gene sets": [*(["Cell type genes…"] if "Cell types" in p else []),
-                          *(["Pathways…"] if "Pathways" in p else []), "Ligand–receptor pairs…"],
+            "Gene sets": [*(["Cell type genes…"] if "Cell types" in d else []),
+                          *(["Pathways…"] if "Pathways" in d else []), "Ligand–receptor pairs…"],
             "Preprocessing": ["Hexagon size…", "Gene filter…",
                               *(["Cell / hexagon filter…"] if self.parts.hexes else [])],
             "Tools": [*(["Compute embedding (PCA / UMAP / t-SNE)…"] if "Single cell" in p else []),
-                      "Leiden clustering…", *(["Align image…"] if "Align image" in p else [])],
+                      "Leiden clustering…", *(["Align image…"] if "Align image" in d else [])],
             "Analysis": ["Cell typing…", "Differential expression…"],
             "Window": self._window_items(),
             "Help": ["About"],
@@ -163,9 +171,9 @@ class _Frame:
         elif item == "Settings…":
             self.state.settings_dialog.show()
         elif item == "Cell type genes…":
-            self.show_page("Cell types")
+            self.dialogs["Cell types"].show()
         elif item == "Pathways…":
-            self.show_page("Pathways")
+            self.dialogs["Pathways"].show()
         elif item == "Ligand–receptor pairs…":
             parts.controls.kind.value = "LR"
             self.open_panel("Color by")
@@ -181,7 +189,7 @@ class _Frame:
             self.dialogs["leiden"].show()
             await parts.prepare_typing()
         elif item == "Align image…":
-            self.show_page("Align image")
+            self.dialogs["Align image"].show()
         elif item == "Differential expression…":
             self.dialogs["de"].show()
         elif item == "Reset panel layout":
@@ -334,7 +342,8 @@ class _Frame:
             rng.update(start=mid + (rng.start - mid) * factor, end=mid + (rng.end - mid) * factor)
 
 
-def build_shell(parts, state, pages: dict) -> pn.Column:
+def build_shell(parts, state, pages: dict, tools: dict) -> pn.Column:
     """The frame around the spatial view's pieces (spatial_page.build_spatial_page).
-    `pages`: name -> the page, or a function that builds it the first time it's opened."""
-    return _Frame(parts, state, pages).layout
+    `pages`: name -> the page, or a function that builds it the first time it's opened.
+    `tools`: the old tabs that open as dialogs ("Pathways", "Cell types", "Align image")."""
+    return _Frame(parts, state, pages, tools).layout

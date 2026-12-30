@@ -82,8 +82,8 @@ def build_markers_page(state) -> pn.viewable.Viewable:
             f"Cell typing currently uses: <b>{html.escape(typing.settings_label)}</b>. Your sets are "
             f"{use[typing.source.value]} the <b>{html.escape(typing.db.name)}</b> database"
             + ("'s sets" if typing.source.value != "database" else "")
-            + ". The database, species, tissue and which sets to use are chosen in the <b>Leiden "
-            "clustering &amp; cell types</b> panel on the Spatial tab."
+            + ". The database, species, tissue and which sets to use are chosen with <b>Leiden "
+            "clustering &amp; cell types</b> (Tools → Leiden clustering)."
         )
         custom = celltyping.load_custom_markers()
         rows.clear()
@@ -186,8 +186,8 @@ def build_markers_page(state) -> pn.viewable.Viewable:
             for listener in state.pathway_listeners:
                 listener(PATHWAY_PREFIX + m.name)
         names = ", ".join(f"<b>{html.escape(PATHWAY_PREFIX + m.name)}</b>" for m in chosen)
-        say(f"Added {names} as pathway(s): on the Spatial tab choose <b>Gene &amp; pathway &amp; LR</b> → "
-            "<b>Pathway</b> to color the tissue by them. They're listed on the Pathways tab.")
+        say(f"Added {names} as pathway(s): in <b>Color by</b> choose "
+            "<b>Pathway</b> to color the cells by them. They're listed under Gene sets → Pathways.")
 
     switch_on_btn.on_click(on_switch_on)
     delete_btn.on_click(on_delete)
@@ -355,7 +355,7 @@ def build_markers_page(state) -> pn.viewable.Viewable:
         pn.layout.Divider(),
         "### Re-run cell typing",
         hint("Labels an existing clustering again with the current marker sets - no need to re-run "
-             "Leiden. The result also appears on the Spatial tab."),
+             "Leiden. The result also colors the canvas."),
         pn.Row(rerun_select, rerun_btn),
         results,
         sizing_mode="stretch_width",

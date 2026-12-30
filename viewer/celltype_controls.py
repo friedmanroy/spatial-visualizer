@@ -46,7 +46,7 @@ class CellTypingControls:
             name="Marker database", options=self._database_options(databases),
             value=saved if saved in databases else celltyping.DEFAULT_DATABASE, sizing_mode="stretch_width",
             description="Downloaded the first time you pick it, then kept on this computer. "
-                        "CellMarker 2.0 and TISCH2 marker tables can be imported on the Cell types tab.",
+                        "CellMarker 2.0 and TISCH2 marker tables can be imported under Gene sets → Cell type genes.",
         )
         self.database_info = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 5))
         # Preset from the gene names' capitalisation when a file loads (COL1A1 = human,
@@ -67,7 +67,7 @@ class CellTypingControls:
         self.source = pn.widgets.Select(
             name="Marker sets", options=celltyping.MARKER_SOURCES, value="database",
             sizing_mode="stretch_width",
-            description="Your own and edited marker sets are managed on the Cell types tab.",
+            description="Your own and edited marker sets are managed under Gene sets → Cell type genes.",
         )
         self.method = pn.widgets.Select(
             name="Scoring method", options=celltyping.METHODS, value=celltyping.DEFAULT_METHOD,

@@ -514,8 +514,8 @@ def _scoring_input(dataset, width: float | None, hex_filter, net: pd.DataFrame,
     if net.empty:
         raise ValueError(
             f"None of the cell types considered has at least {MIN_MARKERS} of its marker "
-            "genes measured in this data - try 'All tissues', check the marker sets on the "
-            "Cell types tab, or the gene panel may be too small for marker-based typing."
+            "genes measured in this data - try 'All tissues', check the marker sets under "
+            "Gene sets → Cell type genes, or the gene panel may be too small for marker-based typing."
         )
     types = sorted(net["source"].unique())
     marker_genes = sorted(set(net.loc[net["weight"] > 0, "target"]))

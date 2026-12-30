@@ -6,7 +6,7 @@ import weakref
 
 import panel as pn
 
-from . import alignment, cache, themes, windows
+from . import alignment, cache, dialog, themes, windows
 from .alignment_page import build_alignment_page
 from .busy_overlay import BusyOverlay
 from .de_dialog import DEDialog
@@ -74,16 +74,17 @@ def build() -> pn.viewable.Viewable:
         if ds.is_spatial:
             # Before anything is drawn or any saved region is placed: they're in the aligned coordinates.
             alignment.restore_from_cache(ds)
-            # Built up front, as the tabs were: they listen for changes made on the canvas.
-            pages = {"Pathways": build_pathways_page(state), "Cell types": build_markers_page(state),
+            # Dialogs now; built up front, as the tabs were: they listen for changes made on the canvas.
+            tools = {"Pathways": build_pathways_page(state), "Cell types": build_markers_page(state),
                      "Align image": build_alignment_page(state)}
             # The cells on their embeddings too - unless the load page pooled them into hexagons,
             # which stand in for them everywhere. Built the first time it's opened.
+            pages = {}
             if ds.analysis_width is None and ds.pooled_from is None:
                 pages["Single cell"] = lambda: build_embedding_page(state)
             root.sizing_mode = "stretch_both"
             root.styles = {"position": "relative"}
-            root[:] = [build_shell(build_spatial_page(state), state, pages)]
+            root[:] = [build_shell(build_spatial_page(state), state, pages, tools)]
             return
         # Single-cell data: no positions, so no Spatial or Align image tab.
         tabs = pn.Tabs(
@@ -116,5 +117,5 @@ def build() -> pn.viewable.Viewable:
         _error_handlers[pn.state.curdoc] = show_error
     pn.config.exception_handler = _dispatch_error
 
-    return pn.Column(root, state.de_dialog.layout, state.html_export.layout, state.settings_dialog.layout,
+    return pn.Column(root, dialog.preload(), state.de_dialog.layout, state.html_export.layout, state.settings_dialog.layout,
                      state.busy.layout, error_overlay, sizing_mode="stretch_both")
