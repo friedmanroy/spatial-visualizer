@@ -22,7 +22,7 @@ from bokeh.events import Pan, PanEnd, PanStart, Tap
 from bokeh.models import ColumnDataSource, CustomJS, PanTool, WheelZoomTool
 from bokeh.palettes import Viridis256
 
-from . import alignment, auto_align, hexbin, spatial_plot, tissue_image
+from . import alignment, auto_align, hexbin, spatial_plot, themes, tissue_image
 from .color_controls import HINT_STYLE
 from .colors import GRAY_RGBA, pack_rgb
 from .file_picker import build_path_picker, remember_folder_of
@@ -99,7 +99,7 @@ def _image_loader(state, current_sample, on_loaded, width: int | None = None) ->
     async def on_load(event):
         path = os.path.expanduser(path_input.value.strip())
         if not os.path.isfile(path):
-            message.object = "<b style='color:#b91c1c'>No file at that path.</b>" if path else "Choose a file first."
+            message.object = "<b style='color:var(--sv-danger)'>No file at that path.</b>" if path else "Choose a file first."
             return
         sample = current_sample()
         load_btn.disabled = True
@@ -108,7 +108,7 @@ def _image_loader(state, current_sample, on_loaded, width: int | None = None) ->
                 img = await asyncio.to_thread(tissue_image.read_image, path)
         except Exception as exc:
             print_exception()
-            message.object = (f"<b style='color:#b91c1c'>Couldn't read the image:</b> "
+            message.object = (f"<b style='color:var(--sv-danger)'>Couldn't read the image:</b> "
                               f"{html.escape(str(exc) or type(exc).__name__)}")
             return
         finally:
@@ -206,7 +206,7 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
     status = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 5))
 
     # -- the plot ----------------------------------------------------------------------
-    fig = spatial_plot.make_figure(title=None)
+    fig = spatial_plot.make_figure(title=None, canvas=themes.color("canvas"))
     fig.toolbar.active_scroll = fig.select_one(WheelZoomTool)
     pan_tool = fig.select_one(PanTool)
     bg_source = ColumnDataSource(data={"image": [], "x": [], "y": [], "dw": [], "dh": []})
@@ -607,7 +607,7 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
         n = get_geometry(sample)[0].n_bins
         aligned = sample in alignment.records(dataset)
         header.object = (f"{where}{n:,} hexagons colored by <b>{shown['what']}</b> · "
-                         + ("<span style='color:#2a7'>aligned</span>" if aligned else "not aligned yet"))
+                         + ("<span style='color:var(--sv-success)'>aligned</span>" if aligned else "not aligned yet"))
 
     def draw_cells():
         sample = sample_select.value
@@ -734,11 +734,11 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
                 result = await asyncio.to_thread(method, coords, values, spacing, img, scalef, mean,
                                                  report=state.busy.step)
         except ValueError as exc:
-            auto_status.object = f"<b style='color:#b45309'>{html.escape(str(exc))}</b>"
+            auto_status.object = f"<b style='color:var(--sv-warning)'>{html.escape(str(exc))}</b>"
             return
         except Exception as exc:
             print_exception()
-            auto_status.object = f"<b style='color:#b91c1c'>Automatic alignment failed:</b> {html.escape(str(exc))}"
+            auto_status.object = f"<b style='color:var(--sv-danger)'>Automatic alignment failed:</b> {html.escape(str(exc))}"
             return
         anchor = sample_base(sample)[1]
         with pn.io.hold():
@@ -790,7 +790,7 @@ def _build_page(state, images: dict, uploaded: set[str], initial_sample: str) ->
         if rec is not None:
             note = f"Aligned to <b>{html.escape(rec[0])}</b>. Applying again replaces that. " + note
         if n:
-            note += (f"<br><b style='color:#b45309'>⚠ This sample has {n} drawn region{'s' * (n > 1)}.</b> "
+            note += (f"<br><b style='color:var(--sv-warning)'>⚠ This sample has {n} drawn region{'s' * (n > 1)}.</b> "
                      "Their outlines would no longer match the moved cells, so they will be removed.")
         apply_note.object = note
 

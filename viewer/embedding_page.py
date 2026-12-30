@@ -25,7 +25,7 @@ from bokeh.models import (Arrow, ColumnDataSource, CustomJS, LabelSet, LassoSele
                           PanTool, WheelZoomTool)
 from bokeh.plotting import figure
 
-from . import clustering, de, embeddings, figure_export, hover, spatial_plot
+from . import clustering, de, embeddings, figure_export, hover, spatial_plot, themes
 from . import regions as regions_mod
 from .regions_panel import set_outline_data
 from .celltype_controls import results_html
@@ -244,7 +244,7 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
                     line_width=2.5),
         fig.text("x", "y", text="text", source=label_source, text_color="color", text_align="center",
                  text_baseline="bottom", y_offset=-4, text_font_size="13px", text_font_style="bold",
-                 background_fill_color="white", background_fill_alpha=0.75),
+                 background_fill_color=themes.color("canvas"), background_fill_alpha=0.75),
     ]
     formatter = hover.add_hover(fig, [points], source)
     lasso = LassoSelectTool(renderers=[], description="Lasso: select cells")
@@ -266,7 +266,7 @@ def build_embedding_page(state) -> pn.viewable.Viewable:
                             text_color="color", text_font_size="12px", text_font_style="bold",
                             text_align="center", text_baseline="middle", visible=False)
     gizmo_hint = LabelSet(x="x", y="y", text="text", x_units="screen", y_units="screen", text_align="center",
-                          text_baseline="bottom", text_font_size="10px", text_color="#666666", visible=False,
+                          text_baseline="bottom", text_font_size="10px", text_color=themes.color("text-muted"), visible=False,
                           source=ColumnDataSource(data={"x": [float(_GIZMO_AT)], "y": [_GIZMO_AT - _GIZMO_HIT - 9.0],
                                                         "text": ["click: face X-Y"]}))
     gizmo_parts = [gizmo_arrows, gizmo_labels, gizmo_hint]
@@ -970,7 +970,7 @@ class _SelectionsPanel:
 
         name.param.watch(on_rename, "value")
         count = pn.pane.HTML(f"{len(s.cells):,} cells", margin=(12, 4, 0, 4), sizing_mode="stretch_width",
-                             styles={"font-size": "12px", "color": "#555"})
+                             styles={"font-size": "12px", "color": "var(--sv-text-muted)"})
         delete = pn.widgets.Button(name="✕", width=32, button_type="light", margin=(5, 5),
                                    description=f"Delete {s.name}")
 

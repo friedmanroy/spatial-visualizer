@@ -127,12 +127,14 @@ BG_FIELD = "#ffffff"
 BG_EXPRESSION = "#999999"
 
 
-def make_figure(title: str = "Spatial view") -> figure:
+def make_figure(title: str = "Spatial view", canvas: str = BG_FIELD) -> figure:
+    """The spatial canvas; `canvas` is its background in Field mode (the theme's, in the
+    viewer; BG_FIELD in exports, which are always light)."""
     fig = figure(
         title=title, match_aspect=True,
         tools="pan,wheel_zoom,box_zoom,reset,save",
         sizing_mode="stretch_both",
-        background_fill_color=BG_FIELD,
+        background_fill_color=canvas,
         # GPU drawing: needed for panning smoothly over tens of thousands of markers.
         output_backend="webgl",
     )
@@ -144,18 +146,21 @@ def make_figure(title: str = "Spatial view") -> figure:
     return fig
 
 
-def add_scale_bar(fig, outside: bool = False) -> ScaleBar:
+def add_scale_bar(fig, outside: bool = False, themed: bool = False) -> ScaleBar:
     """A scale bar in the plot's corner - or, `outside`, in a strip of its own under the
     plot, where it covers nothing - hidden until set_scale_bar gives it a scale. The browser
     draws it from the plot's current x range (in µm: the bar's own range, kept at the x
     range times the scale), so it follows every zoom and pan, snapping to a round length
-    about a fifth of the plot wide."""
+    about a fifth of the plot wide. `themed`: in the current theme's colors (the viewer)
+    rather than black on white (exports)."""
+    from . import themes
+    ink, paper = (themes.color("text"), themes.color("canvas")) if themed else ("black", "white")
     um_range = Range1d(0.0, 1.0)
     bar = ScaleBar(range=um_range, unit="µm", dimensional=MetricLength(),
                    location="left" if outside else "bottom_left", orientation="horizontal",
                    bar_length=0.2, length_sizing="adaptive", visible=False, tags=[1.0],
-                   background_fill_color="white", background_fill_alpha=0.75, border_line_color=None,
-                   bar_line_width=2, label_text_font_size="12px")
+                   background_fill_color=paper, background_fill_alpha=0.75, border_line_color=None,
+                   bar_line_width=2, bar_line_color=ink, label_text_color=ink, label_text_font_size="12px")
     sync = CustomJS(args=dict(src=fig.x_range, dst=um_range, bar=bar), code="""
         const s = bar.tags[0] || 1;
         if (Number.isFinite(src.start) && Number.isFinite(src.end))

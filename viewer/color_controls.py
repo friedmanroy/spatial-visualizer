@@ -22,6 +22,7 @@ from . import histogram as histogram_mod
 from . import hover
 from . import lr_db
 from . import pathways as pathways_mod
+from . import themes
 from .state import ALL_SAMPLES
 from .tooltips import with_tooltip
 
@@ -32,7 +33,7 @@ _CHANNEL_NAME = {"R": "Red", "G": "Green", "B": "Blue"}
 #: width (px) of the colored "● Red" / "● Green" / "● Blue" label in front of each channel
 _CHANNEL_LABEL_WIDTH = 62
 #: small gray explanatory text used under headers and for summaries
-HINT_STYLE = {"font-size": "12px", "color": "#555", "line-height": "1.35"}
+HINT_STYLE = {"font-size": "12px", "color": "var(--sv-text-muted)", "line-height": "1.35"}
 #: continuous fields are offered among the genes as "<name> (field)" - a suffix, so
 #: typing the field's name in the search box finds it
 _FIELD_SUFFIX = " (field)"
@@ -64,7 +65,7 @@ _SWATCH_GAP = 8
 _SWATCH_CSS = f"""
 :host {{ height: {_SWATCH_SIZE}px !important; min-height: 0 !important; }}
 input[type="color"] {{
-  padding: 0; border: 1px solid rgba(0, 0, 0, 0.25); border-radius: 4px;
+  padding: 0; border: 1px solid var(--sv-swatch-border); border-radius: 4px;
   width: {_SWATCH_SIZE}px !important; height: {_SWATCH_SIZE}px !important;
   min-height: 0 !important; cursor: pointer; background: none;
 }}
@@ -171,7 +172,7 @@ class ColorControls:
                                        margin=(0, _RIGHT_EDGE_MARGIN["Gene"], 0, _INSET))
         self.field_range = pn.widgets.RangeSlider(
             name="", show_value=False, start=0.0, end=1.0, value=(0.0, 1.0), step=0.01,
-            format=PrintfTickFormatter(format="%.3g"), bar_color="#666666", sizing_mode="stretch_width",
+            format=PrintfTickFormatter(format="%.3g"), bar_color=themes.color("text-muted"), sizing_mode="stretch_width",
             margin=(0, _RIGHT_EDGE_MARGIN["Gene"] + _SLIDER_INSET, 4, _SLIDER_LEFT),
         )
         self.field_range_labels = pn.pane.HTML("", sizing_mode="stretch_width", height=16,
@@ -210,7 +211,7 @@ class ColorControls:
         self._build_cellcomm_controls()
         self.filter_note = pn.pane.HTML(
             "", visible=False, sizing_mode="stretch_width", margin=(0, 5, 6, _INSET),
-            styles={**HINT_STYLE, "color": "#7a4b00", "background": "#fff4dc",
+            styles={**HINT_STYLE, "color": "var(--sv-note-text)", "background": "var(--sv-note-bg)",
                     "padding": "4px 6px", "border-radius": "4px"},
         )
 
@@ -579,7 +580,7 @@ class ColorControls:
         self._align_to_dropdown(w, True)  # (under the browse dropdown, as under the gene one)
         lines = [f"{html.escape(cellcomm.pair_label(p))}" for p in chosen]
         w["info"].object = (
-            f"<details style='font-size:10px;color:#666;margin:0 0 6px 0'>"
+            f"<details style='font-size:10px;color:var(--sv-text-muted);margin:0 0 6px 0'>"
             f"<summary style='cursor:pointer'>Ligand → receptor ({len(chosen)})</summary>"
             f"<div style='margin-top:4px;font-family:monospace;line-height:1.4;"
             f"word-break:break-word'>{'<br>'.join(lines)}</div></details>")
@@ -809,7 +810,7 @@ class ColorControls:
         for v in slider.value:
             x = 100 * min(max((v - slider.start) / span, 0.0), 1.0)
             spans.append(f'<span style="position:absolute;left:{x:.2f}%;transform:translateX(-50%);'
-                         f'font-size:11px;color:#333;white-space:nowrap">{v:.3g}</span>')
+                         f'font-size:11px;color:var(--sv-text);white-space:nowrap">{v:.3g}</span>')
         labels.object = f'<div style="position:relative;height:16px">{"".join(spans)}</div>'
 
     def _chosen_ranges(self) -> dict:
@@ -1033,10 +1034,11 @@ class ColorControls:
         chosen = self._continuous_state.get(spec.name, {}).get("range") is not None
         self._set_slider(self.field_range, start, end, used, chosen)
         what = "hexagons (mean of their cells)" if binned else ("this sample" if active is not None else "all cells")
-        caption = (f'<span style="color:#555">■</span> {what} &nbsp; <span style="color:#9e9e9e">■</span> all cells'
+        ink = themes.color("text-muted")
+        caption = (f'<span style="color:{ink}">■</span> {what} &nbsp; <span style="color:#9e9e9e">■</span> all cells'
                    if overall is not None else f"distribution across {what}")
-        self.field_hist.object = (histogram_mod.render_histogram(local, overall, "#555555")
-                                  + f'<div style="font-size:11px;color:#555;margin:-2px 0 2px 0">{caption}</div>')
+        self.field_hist.object = (histogram_mod.render_histogram(local, overall, ink)
+                                  + f'<div style="font-size:11px;color:var(--sv-text-muted);margin:-2px 0 2px 0">{caption}</div>')
 
     def update_category_counts(self):
         """Puts each category's cell count - among the cells currently shown (e.g. the
@@ -1508,7 +1510,7 @@ class ColorControls:
                    f'<span style="color:#9e9e9e">■</span> {overall}')
         hist_pane.object = (
             histogram_mod.render_histogram(local_values, global_values, color)
-            + f'<div style="font-size:11px;color:#555;margin:-2px 0 2px 0">{caption}</div>'
+            + f'<div style="font-size:11px;color:var(--sv-text-muted);margin:-2px 0 2px 0">{caption}</div>'
         )
         hist_pane.visible = True
 
@@ -1527,7 +1529,7 @@ class ColorControls:
                 w["pathway_tip"].visible = bool(about)
                 self._align_to_dropdown(w, is_gene)
                 w["info"].object = (
-                    f"<details style='font-size:10px;color:#666;margin:0 0 6px 0'>"
+                    f"<details style='font-size:10px;color:var(--sv-text-muted);margin:0 0 6px 0'>"
                     f"<summary style='cursor:pointer'>Genes ({len(genes)})</summary>"
                     f"<div style='margin-top:4px;font-family:monospace;line-height:1.4;"
                     f"word-break:break-word'>{', '.join(genes)}</div></details>"

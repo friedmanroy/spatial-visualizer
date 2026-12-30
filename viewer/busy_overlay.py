@@ -24,10 +24,10 @@ import panel as pn
 from .error_dialog import OVERLAY_STYLES_BASE
 
 #: just under the error dialog's, so an error during a long step still shows on top
-_STYLES = {**OVERLAY_STYLES_BASE, "background": "rgba(30,30,30,0.6)", "z-index": "99998"}
+_STYLES = {**OVERLAY_STYLES_BASE, "background": "var(--sv-backdrop)", "z-index": "99998"}
 _BOX_STYLES = {
-    "background": "white", "padding": "22px 28px", "border-radius": "10px",
-    "box-shadow": "0 4px 24px rgba(0,0,0,0.3)",
+    "background": "var(--sv-dialog-bg)", "color": "var(--sv-text)", "padding": "22px 28px", "border-radius": "10px",
+    "box-shadow": "0 4px 24px var(--sv-shadow)",
 }
 #: how often (s) the box is redrawn while up - drives the elapsed-time counter
 _TICK = 0.5
@@ -128,18 +128,18 @@ class BusyOverlay:
             elapsed = now - self._started
         lines = [f"<div style='font-size:16px'><b>{html.escape(title)}</b></div>"]
         if detail:
-            lines.append(f"<div style='color:#555;font-size:13px;margin-bottom:6px'>{html.escape(detail)}</div>")
+            lines.append(f"<div style='color:var(--sv-text-muted);font-size:13px;margin-bottom:6px'>{html.escape(detail)}</div>")
         if len(done) > _MAX_DONE_SHOWN:
             hidden = done[:-_MAX_DONE_SHOWN]
-            lines.append(f"<div style='color:#2e7d32'>✓ {len(hidden)} earlier stages done "
-                         f"<span style='color:#888'>({_fmt_seconds(sum(t for _, t in hidden))})</span></div>")
+            lines.append(f"<div style='color:var(--sv-success)'>✓ {len(hidden)} earlier stages done "
+                         f"<span style='color:var(--sv-text-faint)'>({_fmt_seconds(sum(t for _, t in hidden))})</span></div>")
             done = done[-_MAX_DONE_SHOWN:]
         for text, took in done:
-            lines.append(f"<div style='color:#2e7d32'>✓ {html.escape(text)} "
-                         f"<span style='color:#888'>({_fmt_seconds(took)})</span></div>")
+            lines.append(f"<div style='color:var(--sv-success)'>✓ {html.escape(text)} "
+                         f"<span style='color:var(--sv-text-faint)'>({_fmt_seconds(took)})</span></div>")
         if current is not None:
             lines.append(f"<div><b>▸ {html.escape(current[0])}</b> "
-                         f"<span style='color:#888'>{_fmt_seconds(now - current[1])}</span></div>")
-        lines.append(f"<div style='color:#888;font-size:12px;margin-top:8px'>"
+                         f"<span style='color:var(--sv-text-faint)'>{_fmt_seconds(now - current[1])}</span></div>")
+        lines.append(f"<div style='color:var(--sv-text-faint);font-size:12px;margin-top:8px'>"
                      f"Elapsed: {_fmt_seconds(elapsed)} - still working, please wait</div>")
         self._text.object = "".join(lines)

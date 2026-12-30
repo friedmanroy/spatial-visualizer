@@ -13,7 +13,7 @@ from bokeh.models import BooleanFilter, CDSView, ColumnDataSource, CustomJS
 
 from .tooltips import with_tooltip
 from . import add_samples, alignment, sample_names, background, clustering, figure_export, hexbin, hover, spatial_plot
-from . import xenium, xenium_layers
+from . import themes, xenium, xenium_layers
 from .file_picker import DATA_FILE_PATTERN, build_path_picker
 from .state import ALL_SAMPLES, top_k_per_row
 from .collapsible import Collapsible
@@ -32,13 +32,13 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     dataset = state.spatial
     # The plot's own title is replaced by the HTML header above it (plot_header), which
     # can use bold/colored text for what's shown and how it's colored.
-    fig = spatial_plot.make_figure(title=None)
-    scale_bar = spatial_plot.add_scale_bar(fig)  # shown when the sample's scale is known
+    fig = spatial_plot.make_figure(title=None, canvas=themes.color("canvas"))
+    scale_bar = spatial_plot.add_scale_bar(fig, themed=True)  # shown when the sample's scale is known
     geom_cache: dict[str, tuple] = {}
 
     def update_background():
         fig.background_fill_color = (
-            spatial_plot.BG_FIELD if controls.mode.value == "Field" else spatial_plot.BG_EXPRESSION
+            themes.color("canvas") if controls.mode.value == "Field" else spatial_plot.BG_EXPRESSION
         )
 
     def get_geometry(sample_id: str):
@@ -165,7 +165,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     # stay inside that band and its column: it never covers cells.
     label_source = ColumnDataSource(data=_empty_labels())
     labels = fig.text(x="x", y="y", text="text", source=label_source, text_align="center",
-                      text_baseline="middle", text_font_size="12px", text_color="#222",
+                      text_baseline="middle", text_font_size="12px", text_color=themes.color("text"),
                       text_font_style="bold")
     fit_labels = CustomJS(args={"fig": fig, "src": label_source, "glyph": labels.glyph}, code=_FIT_LABELS_JS)
     for rng in (fig.x_range, fig.y_range):
@@ -683,7 +683,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     def update_count(colors, idx, binning):
         """The header above the plot: the genes most expressed in view."""
         plot_header.object = (
-            '<span style="color:#555;font-size:13px">Most expressed in view: '
+            '<span style="color:var(--sv-text-muted);font-size:13px">Most expressed in view: '
             + ", ".join(f"<b>{html.escape(g)}</b>" for g in detail["top_genes"]) + "</span>"
             if detail["top_genes"] else "")
 

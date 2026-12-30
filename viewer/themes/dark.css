@@ -1,0 +1,36 @@
+/* Dark: Panel's dark colors for the controls, a near-black canvas (like Photoshop's default). */
+:host,
+:root {
+  --sv-app-bg: #212529;
+  --sv-canvas: #16191c;
+  --sv-text: #f1f3f5;
+  --sv-text-muted: #b0b6bc;
+  --sv-text-faint: #868e96;
+  --sv-surface: #2b3035;
+  --sv-surface-hover: #353b41;
+  --sv-border: #3a3f44;
+  --sv-dialog-bg: #2b3035;
+  --sv-backdrop: rgba(0, 0, 0, 0.65);
+  --sv-shadow: rgba(0, 0, 0, 0.6);
+  --sv-swatch-border: rgba(255, 255, 255, 0.3);
+  --sv-danger: #f28b82;
+  --sv-warning: #fbbf24;
+  --sv-success: #81c995;
+  --sv-note-text: #fde68a;
+  --sv-note-bg: #3d3200;
+}
+
+/* Panel keeps "light" buttons white in its dark theme. */
+.bk-btn-light {
+  background-color: var(--sv-surface);
+  color: var(--sv-text);
+  border-color: var(--sv-border);
+}
+.bk-btn-light:hover {
+  background-color: var(--sv-surface-hover);
+}
+
+/* Bokeh draws the selected tab's label near-black, unreadable on a dark background. */
+.bk-tab.bk-active {
+  color: var(--sv-text);
+}

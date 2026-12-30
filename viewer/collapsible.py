@@ -18,9 +18,10 @@ _HEADER_CSS = """
     padding: 6px 10px;
     border: none;
     border-radius: 4px;
-    background: #f5f5f5;
+    background: var(--sv-surface);
+    color: var(--sv-text);
 }
-:host .bk-btn:hover { background: #ececec; }
+:host .bk-btn:hover { background: var(--sv-surface-hover); }
 """
 
 
@@ -39,7 +40,7 @@ class Collapsible(pn.viewable.Viewer):
         self._body = pn.Column(*objects, visible=not collapsed, sizing_mode="stretch_width", margin=(4, 0, 2, 0))
         self._layout = pn.Column(
             self._header, self._body, sizing_mode="stretch_width", margin=margin,
-            styles={"border": "1px solid #e0e0e0", "border-radius": "4px"},
+            styles={"border": "1px solid var(--sv-border)", "border-radius": "4px"},
         )
 
     def _label(self) -> str:

@@ -923,7 +923,8 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
 
     window_btn, window_status = windows.new_window_controls(margin=(18, 5, 5, 5))
     return pn.Column(
-        pn.Row(pn.pane.Markdown("# Spatial Transcriptomics Visualizer", margin=(0, 10)), window_btn, margin=0),
+        pn.Row(pn.pane.Markdown("# Spatial Transcriptomics Visualizer", margin=(0, 10)), window_btn,
+               state.settings_dialog.button(margin=(18, 5, 5, 5)), margin=0),
         window_status,
         pn.Column(file_list.layout, pn.Row(load_btn, margin=(0, 10)), status, width=780, margin=0),
         pool_step,

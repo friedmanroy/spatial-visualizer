@@ -1,0 +1,46 @@
+/* Graphite: medium grey, lower contrast, Illustrator-like. */
+:host,
+:root {
+  --panel-primary-color: #4a90d9;
+  --panel-secondary-color: #4a4a4a;
+  --panel-background-color: #3a3a3a;
+  --panel-background-rgb: 58, 58, 58;
+  --panel-on-background-color: #e8e8e8;
+  --panel-surface-color: #454545;
+  --panel-on-surface-color: #e8e8e8;
+  --panel-border-color: #575757;
+  --panel-shadow-color: rgba(0, 0, 0, 0.5);
+
+  --sv-app-bg: #3a3a3a;
+  --sv-canvas: #2e2e2e;
+  --sv-text: #e8e8e8;
+  --sv-text-muted: #bdbdbd;
+  --sv-text-faint: #9a9a9a;
+  --sv-surface: #454545;
+  --sv-surface-hover: #505050;
+  --sv-border: #575757;
+  --sv-dialog-bg: #454545;
+  --sv-backdrop: rgba(0, 0, 0, 0.55);
+  --sv-shadow: rgba(0, 0, 0, 0.5);
+  --sv-swatch-border: rgba(255, 255, 255, 0.3);
+  --sv-danger: #ff9a8f;
+  --sv-warning: #f5c06a;
+  --sv-success: #9ed3a8;
+  --sv-note-text: #f5d98a;
+  --sv-note-bg: #4a4130;
+}
+
+/* Panel keeps "light" buttons white in its dark theme. */
+.bk-btn-light {
+  background-color: var(--sv-surface);
+  color: var(--sv-text);
+  border-color: var(--sv-border);
+}
+.bk-btn-light:hover {
+  background-color: var(--sv-surface-hover);
+}
+
+/* Bokeh draws the selected tab's label near-black, unreadable on a dark background. */
+.bk-tab.bk-active {
+  color: var(--sv-text);
+}

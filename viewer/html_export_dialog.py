@@ -22,8 +22,8 @@ from .version import print_exception
 
 _STYLES = {**OVERLAY_STYLES_BASE, "z-index": "99990"}
 _BOX_STYLES = {
-    "background": "white", "padding": "16px 20px", "border-radius": "8px",
-    "box-shadow": "0 4px 24px rgba(0,0,0,0.35)", "overflow": "auto", "max-height": "92vh", "margin": "auto",
+    "background": "var(--sv-dialog-bg)", "color": "var(--sv-text)", "padding": "16px 20px", "border-radius": "8px",
+    "box-shadow": "0 4px 24px var(--sv-shadow)", "overflow": "auto", "max-height": "92vh", "margin": "auto",
 }
 _WIDTH = 560
 _BY_HEXAGONS, _BY_SIZE = "Hexagons per sample", "File size"
@@ -39,7 +39,7 @@ def _checklist(title: str, tip: str) -> tuple[pn.widgets.CheckBoxGroup, pn.Colum
     label = pn.pane.HTML(f"<b>{html.escape(title)}</b>", margin=(10, 0, 4, 10))
     header = pn.Row(label, pn.widgets.TooltipIcon(value=tip, margin=(10, 0, 0, 0)), margin=0)
     scroller = pn.Column(group, max_height=180, scroll=True, width=_WIDTH - 20, margin=(4, 10),
-                         styles={"border": "1px solid #e3e3e3", "border-radius": "4px"})
+                         styles={"border": "1px solid var(--sv-border)", "border-radius": "4px"})
     return group, pn.Column(header, pn.Row(select_all, select_none, margin=0), scroller, margin=0)
 
 

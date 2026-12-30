@@ -6,7 +6,7 @@ import weakref
 
 import panel as pn
 
-from . import alignment, windows
+from . import alignment, cache, themes, windows
 from .alignment_page import build_alignment_page
 from .busy_overlay import BusyOverlay
 from .de_dialog import DEDialog
@@ -17,6 +17,7 @@ from .error_dialog import build_error_dialog
 from .gene_filter_controls import GeneFilterControls
 from .hex_filter_controls import HexFilterControls
 from .landing import build_landing
+from .settings_dialog import SettingsDialog
 from .markers_page import build_markers_page
 from .pathways_page import build_pathways_page
 from .spatial_page import build_spatial_page
@@ -45,6 +46,8 @@ def build() -> pn.viewable.Viewable:
     # tabulator: the Cell types tab's editable table needs its JS loaded up front;
     # notifications: tells the user when a file dialog can't be opened (viewer.file_picker)
     pn.extension("tabulator", notifications=True)
+    # Before anything is made: components take the theme's design when they're created.
+    themes.apply(cache.get_setting("theme"))
     state = AppState()
     state.busy = BusyOverlay()
     state.de_dialog = DEDialog(state.busy)
@@ -52,6 +55,7 @@ def build() -> pn.viewable.Viewable:
     state.celltyping = CellTypingControls(state.busy)
     state.gene_filter = GeneFilterControls()
     state.hex_filter = HexFilterControls()
+    state.settings_dialog = SettingsDialog()
     root = pn.Column(sizing_mode="stretch_both")
     # What's listening before the viewer's tabs are built: a rebuild drops what the old tabs added.
     listener_lists = [state.pathway_listeners, state.field_listeners, state.celltype_listeners,
@@ -96,13 +100,15 @@ def build() -> pn.viewable.Viewable:
                 sizing_mode="stretch_both", stylesheets=[_TAB_BAR_CSS],
             )
         # Top right, in the tabs' row (which has room to spare), on every tab.
-        window_btn, window_status = windows.new_window_controls(
-            height=30, margin=(2, 8), styles={"position": "absolute", "top": "0", "right": "0", "z-index": "10"})
+        window_btn, window_status = windows.new_window_controls(height=30, margin=(2, 8))
+        settings_btn = state.settings_dialog.button(height=30, margin=(2, 0))
+        corner = pn.Row(settings_btn, window_btn, margin=0,
+                        styles={"position": "absolute", "top": "0", "right": "0", "z-index": "10"})
         window_status.styles = {**window_status.styles, "position": "absolute", "top": "34px", "right": "8px",
-                                "z-index": "10", "max-width": "420px", "background": "white"}
+                                "z-index": "10", "max-width": "420px", "background": themes.var("app-bg")}
         root.sizing_mode = "stretch_both"
         root.styles = {"position": "relative"}
-        root[:] = [tabs, window_btn, window_status]
+        root[:] = [tabs, corner, window_status]
 
     state.rebuild_viewer = show_viewer
     landing = build_landing(state, on_ready=show_viewer)
@@ -117,4 +123,5 @@ def build() -> pn.viewable.Viewable:
         _error_handlers[pn.state.curdoc] = show_error
     pn.config.exception_handler = _dispatch_error
 
-    return pn.Column(root, state.de_dialog.layout, state.html_export.layout, state.busy.layout, error_overlay, sizing_mode="stretch_both")
+    return pn.Column(root, state.de_dialog.layout, state.html_export.layout, state.settings_dialog.layout,
+                     state.busy.layout, error_overlay, sizing_mode="stretch_both")

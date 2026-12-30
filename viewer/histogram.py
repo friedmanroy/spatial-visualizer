@@ -30,8 +30,15 @@ def _as_img(fig, height: int) -> str:
     return f'<img src="data:image/svg+xml;base64,{b64}" style="width:100%;height:{height}px;display:block" />'
 
 
+def _ink() -> str:
+    """The current theme's text color, for axes and their numbers."""
+    from . import themes
+    return themes.color("text")
+
+
 def render_totals_histogram(totals: np.ndarray, cutoff: float) -> str:
     """Hexagons' total counts on a log axis, with a dashed line at `cutoff`."""
+    ink = _ink()
     fig, ax = plt.subplots(figsize=(WIDTH_PX / 100, _TOTALS_HEIGHT_PX / 100), dpi=100)
     edges = np.logspace(0, np.log10(max(totals.max(), 10) + 1), 41)
     ax.hist(np.maximum(totals, 1), bins=edges, color="#9e9e9e")
@@ -39,7 +46,8 @@ def render_totals_histogram(totals: np.ndarray, cutoff: float) -> str:
     ax.set_xscale("log")
     ax.set_yscale("symlog", linthresh=10)  # or the low-count tail this exists to show can't be seen
     ax.set_yticks([])
-    ax.tick_params(axis="x", labelsize=7, length=2)
+    ax.tick_params(axis="x", labelsize=7, length=2, colors=ink)
+    ax.spines["bottom"].set_color(ink)
     for side in ("top", "right", "left"):
         ax.spines[side].set_visible(False)
     fig.tight_layout(pad=0.2)
@@ -65,6 +73,7 @@ def render_histogram(local_values: np.ndarray, global_values: np.ndarray | None,
     series.append((np.histogram(local_values, bins=bin_edges, density=True)[0], color, 0.8))
     top = max(float(h.max()) for h, _, _ in series) or 1.0
 
+    ink = _ink()
     w, h = WIDTH_PX, HEIGHT_PX
     x0, x1, y_top, y_axis = AXIS_INSET_PX, w - AXIS_INSET_PX, 2.0, h - 15.0
     sx = lambda v: x0 + (v - lo) / (hi - lo) * (x1 - x0)
@@ -76,7 +85,7 @@ def render_histogram(local_values: np.ndarray, global_values: np.ndarray | None,
             bar = heights[i] / top * (y_axis - y_top)
             path.append(f"M{left:.2f} {y_axis:.2f}V{y_axis - bar:.2f}H{right:.2f}V{y_axis:.2f}Z")
         parts.append(f'<path d="{"".join(path)}" fill="{fill}" fill-opacity="{alpha}"/>')
-    parts.append(f'<path d="M{x0:.2f} {y_axis:.2f}H{x1:.2f}" stroke="#000" stroke-width="0.8"/>')
+    parts.append(f'<path d="M{x0:.2f} {y_axis:.2f}H{x1:.2f}" stroke="{ink}" stroke-width="0.8"/>')
     ticks = [t for t in MaxNLocator(nbins=6, steps=[1, 2, 2.5, 5, 10]).tick_values(lo, hi)
              if lo - 1e-9 * (hi - lo) <= t <= hi + 1e-9 * (hi - lo)]
     decimals = _decimals(ticks[1] - ticks[0]) if len(ticks) > 1 else 2
@@ -86,8 +95,8 @@ def render_histogram(local_values: np.ndarray, global_values: np.ndarray | None,
         if label.startswith("-") and float(label) == 0:
             label = label[1:]
         label = label.replace("-", "\u2212")  # a typographic minus, as matplotlib draws it
-        parts.append(f'<path d="M{x:.2f} {y_axis:.2f}v3" stroke="#000" stroke-width="0.8"/>'
-                     f'<text x="{x:.2f}" y="{h - 3}" font-size="9.7" font-family="DejaVu Sans, Arial, sans-serif" '
+        parts.append(f'<path d="M{x:.2f} {y_axis:.2f}v3" stroke="{ink}" stroke-width="0.8"/>'
+                     f'<text x="{x:.2f}" y="{h - 3}" font-size="9.7" font-family="DejaVu Sans, Arial, sans-serif" fill="{ink}" '
                      f'text-anchor="middle">{label}</text>')
     parts.append("</svg>")
     b64 = base64.b64encode("".join(parts).encode()).decode()

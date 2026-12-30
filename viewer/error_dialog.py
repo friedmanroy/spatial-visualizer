@@ -14,12 +14,12 @@ from .version import APP_NAME_AND_VERSION, print_exception
 
 OVERLAY_STYLES_BASE = {
     "position": "fixed", "top": "0px", "left": "0px", "right": "0px", "bottom": "0px",
-    "width": "100%", "height": "100%", "background": "rgba(0,0,0,0.55)",
+    "width": "100%", "height": "100%", "background": "var(--sv-backdrop)",
     "z-index": "99999", "align-items": "center", "justify-content": "center",
 }
 _BOX_STYLES = {
-    "background": "white", "padding": "24px", "border-radius": "8px",
-    "max-width": "640px", "box-shadow": "0 4px 24px rgba(0,0,0,0.35)",
+    "background": "var(--sv-dialog-bg)", "color": "var(--sv-text)", "padding": "24px", "border-radius": "8px",
+    "max-width": "640px", "box-shadow": "0 4px 24px var(--sv-shadow)",
 }
 
 
@@ -30,13 +30,13 @@ def build_error_dialog() -> tuple[pn.viewable.Viewable, callable]:
     message_pane = pn.pane.HTML(
         "", styles={
             "white-space": "pre-wrap", "font-family": "monospace", "font-size": "11px",
-            "max-height": "320px", "overflow-y": "auto", "background": "#f5f5f5",
+            "max-height": "320px", "overflow-y": "auto", "background": "var(--sv-surface)",
             "padding": "10px", "border-radius": "4px",
         },
     )
     close_btn = pn.widgets.Button(name="Close (exits the app)", button_type="danger", width=200)
     dialog_box = pn.Column(
-        pn.pane.HTML("<h3 style='margin:0 0 8px 0;color:#c0392b'>Something went wrong</h3>"),
+        pn.pane.HTML("<h3 style='margin:0 0 8px 0;color:var(--sv-danger)'>Something went wrong</h3>"),
         message_pane,
         close_btn,
         styles=_BOX_STYLES,

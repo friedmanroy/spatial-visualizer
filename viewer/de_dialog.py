@@ -15,15 +15,15 @@ import panel as pn
 from bokeh.models import ColumnDataSource, HoverTool, ScientificFormatter, TapTool
 from bokeh.plotting import figure
 
-from . import de, figure_export
+from . import de, figure_export, themes
 from .error_dialog import OVERLAY_STYLES_BASE
 from .figure_saving import figure_save_controls
 
 #: below the busy overlay's, so a long step started from here still shows on top
 _STYLES = {**OVERLAY_STYLES_BASE, "z-index": "99990", "padding": "3vh 3vw", "box-sizing": "border-box"}
 _BOX_STYLES = {
-    "background": "white", "padding": "16px 20px", "border-radius": "8px",
-    "box-shadow": "0 4px 24px rgba(0,0,0,0.35)", "max-width": "1250px", "overflow": "auto",
+    "background": "var(--sv-dialog-bg)", "color": "var(--sv-text)", "padding": "16px 20px", "border-radius": "8px",
+    "box-shadow": "0 4px 24px var(--sv-shadow)", "max-width": "1250px", "overflow": "auto",
 }
 _UP, _DOWN, _NS = "#d62728", "#1f77b4", "#c7c7c7"
 #: how many genes the "Color by top..." buttons put in the Gene channels
@@ -47,7 +47,7 @@ class DEDialog:
         self._tabs = pn.Tabs(sizing_mode="stretch_both", dynamic=True)
         box = pn.Column(
             pn.Row(self._title, close_btn, sizing_mode="stretch_width", margin=0),
-            pn.pane.HTML(f"<span style='font-size:12px;color:#666'>{_NOTE}</span>",
+            pn.pane.HTML(f"<span style='font-size:12px;color:var(--sv-text-muted)'>{_NOTE}</span>",
                          sizing_mode="stretch_width", margin=(0, 5, 4, 5)),
             self._tabs,
             sizing_mode="stretch_both", styles=_BOX_STYLES,
@@ -61,7 +61,7 @@ class DEDialog:
         n = len(results)
         self._title.object = (
             f"<h3 style='margin:0'>Differential expression"
-            f"<span style='font-weight:normal;color:#555;font-size:14px'> · "
+            f"<span style='font-weight:normal;color:var(--sv-text-muted);font-size:14px'> · "
             f"{n} comparison{'s' if n != 1 else ''} · {html.escape(method)}</span></h3>"
         )
         tabs = [(r.group if len({x.reference for x in results}) == 1 or n == 1 else r.title, self._result_view(r))
@@ -163,7 +163,7 @@ class DEDialog:
             "Click a point in the volcano plot to color the tissue by that gene; check genes in the "
             "table (search with the box under <i>Gene</i>) to color by them - while any are checked, "
             "only they are colored and labeled in the volcano plot.",
-            sizing_mode="stretch_width", margin=(0, 5), styles={"font-size": "12px", "color": "#666"},
+            sizing_mode="stretch_width", margin=(0, 5), styles={"font-size": "12px", "color": "var(--sv-text-muted)"},
         )
         return pn.Column(
             summary, buttons, save_status, hint,
@@ -201,7 +201,7 @@ class DEDialog:
         # way, or the checked genes while any are.
         label_source = ColumnDataSource({"x": [], "y": [], "text": [], "align": [], "offset": []})
         fig.text("x", "y", text="text", source=label_source, text_font_size="10px", text_align="align",
-                 text_baseline="middle", x_offset="offset", text_color="#333")
+                 text_baseline="middle", x_offset="offset", text_color=themes.color("text"))
 
         def labels(rows) -> dict:
             right = t.loc[rows, "log2 FC"].to_numpy(float) > 0

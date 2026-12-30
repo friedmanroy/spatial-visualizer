@@ -69,7 +69,7 @@ def new_window_controls(**button_kwargs) -> tuple[pn.widgets.Button, pn.pane.HTM
                     "hold up the other.",
         **{"width": 170, "margin": (5, 5), **button_kwargs},
     )
-    status = pn.pane.HTML("", margin=(0, 5), visible=False, styles={"font-size": "12px", "color": "#555"})
+    status = pn.pane.HTML("", margin=(0, 5), visible=False, styles={"font-size": "12px", "color": "var(--sv-text-muted)"})
 
     def on_click(event):
         try:

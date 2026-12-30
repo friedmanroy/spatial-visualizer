@@ -61,7 +61,7 @@ def build_markers_page(state) -> pn.viewable.Viewable:
         missing = [g for g in genes if dataset.match_gene(g) is None]
         found = len(genes) - len(missing)
         flag = " ⚠" if found < celltyping.MIN_MARKERS else ""
-        gray = (f"<span style='color:#999'>{html.escape(', '.join(missing))}</span>" if missing else "")
+        gray = (f"<span style='color:var(--sv-text-faint)'>{html.escape(', '.join(missing))}</span>" if missing else "")
         return f"{found} of {len(genes)}{flag}", gray
 
     def database_types() -> dict[str, list[str]]:

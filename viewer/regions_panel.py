@@ -314,7 +314,7 @@ class RegionsPanel:
         name.param.watch(on_rename, "value")
         where = "" if len(self.dataset.sample_ids) == 1 else f" · {html.escape(r.sample)}"
         count = pn.pane.HTML(f"{len(r.cells):,} cells{where}", margin=(12, 4, 0, 4),
-                             styles={"font-size": "12px", "color": "#555"}, sizing_mode="stretch_width")
+                             styles={"font-size": "12px", "color": "var(--sv-text-muted)"}, sizing_mode="stretch_width")
         top = pn.widgets.Button(name=f"Top {_TOP_GENES}", width=58, button_type="light", margin=(5, 2),
                                 description=f"Color by {r.name}'s {_TOP_GENES} most expressed genes "
                                             "(background genes left out)")

@@ -1,0 +1,30 @@
+/* Solarized light: warm cream background (after Ethan Schoonover's Solarized palette). */
+:host,
+:root {
+  --panel-primary-color: #268bd2;
+  --panel-secondary-color: #eee8d5;
+  --panel-background-color: #fdf6e3;
+  --panel-background-rgb: 253, 246, 227;
+  --panel-on-background-color: #073642;
+  --panel-surface-color: #eee8d5;
+  --panel-on-surface-color: #073642;
+  --panel-border-color: #d6ceb5;
+
+  --sv-app-bg: #fdf6e3;
+  --sv-canvas: #fdf6e3;
+  --sv-text: #073642;
+  --sv-text-muted: #586e75;
+  --sv-text-faint: #839496;
+  --sv-surface: #eee8d5;
+  --sv-surface-hover: #e4dcc3;
+  --sv-border: #d6ceb5;
+  --sv-dialog-bg: #fdf6e3;
+  --sv-backdrop: rgba(0, 43, 54, 0.5);
+  --sv-shadow: rgba(0, 43, 54, 0.3);
+  --sv-swatch-border: rgba(0, 43, 54, 0.3);
+  --sv-danger: #c0271f;
+  --sv-warning: #8a6800;
+  --sv-success: #5f7000;
+  --sv-note-text: #7a5c00;
+  --sv-note-bg: #f5e7b8;
+}

@@ -1,0 +1,21 @@
+/* Light: the app's original look. Panel's own default colors are kept as they are. */
+:host,
+:root {
+  --sv-app-bg: #ffffff;
+  --sv-canvas: #ffffff;
+  --sv-text: #212529;
+  --sv-text-muted: #555555;
+  --sv-text-faint: #888888;
+  --sv-surface: #f5f5f5;
+  --sv-surface-hover: #ececec;
+  --sv-border: #e0e0e0;
+  --sv-dialog-bg: #ffffff;
+  --sv-backdrop: rgba(0, 0, 0, 0.55);
+  --sv-shadow: rgba(0, 0, 0, 0.35);
+  --sv-swatch-border: rgba(0, 0, 0, 0.25);
+  --sv-danger: #b91c1c;
+  --sv-warning: #b45309;
+  --sv-success: #2e7d32;
+  --sv-note-text: #7a4b00;
+  --sv-note-bg: #fff4dc;
+}

@@ -73,10 +73,10 @@ in the app, longer explanations still go in (?) tooltips.
 ## Phase 0: settings and themes (first, so every new piece is themed from the start)
 
 ### Settings file
-- `cache/settings.json`, in `cache.CACHE_DIR`, written with `write_json_atomic`.
-- New module `viewer/settings.py`: `load()`, `save()` and defaults, holding `theme`, then
-  `shortcuts` (phase 6) and window preferences.
-- It's read once per session in `app.build()`. A broken or missing file means defaults, never a
+- `cache/settings.json`, through the helpers `cache.py` already has for it
+  (`get_setting` / `set_setting`, also used for the file picker's last folders).
+- Holds `theme`, then `shortcuts` (phase 6) and window preferences.
+- Read once per session in `app.build()`. A broken or missing file means defaults, never a
   crash.
 
 ### Theme presets
@@ -401,7 +401,7 @@ change the rest of the plan.
 
 | File | Change |
 |---|---|
-| `viewer/settings.py` | new: the settings file |
+| `viewer/settings_dialog.py` | new: the Settings pop-up (theme for now) |
 | `viewer/themes/*.css`, `viewer/themes/__init__.py` | new: theme presets (CSS variables, Bokeh theme, Panel base) |
 | `viewer/shell.py` | new: grid frame, menu bar, options bar, status bar |
 | `viewer/canvas.py` | new: the canvas, split out of `spatial_page.py`, drawing either view |

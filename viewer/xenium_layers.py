@@ -149,7 +149,7 @@ class XeniumLayers:
         self.hint = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 5))
         info = run.folder.rstrip("/").split("/")[-1]
         self.layout = pn.Column(
-            pn.pane.HTML(f"<b>Xenium</b> <span style='color:#777'>({html.escape(info)})</span>",
+            pn.pane.HTML(f"<b>Xenium</b> <span style='color:var(--sv-text-faint)'>({html.escape(info)})</span>",
                          margin=(10, 5, 0, 5), sizing_mode="stretch_width"),
             self.fill_cells, self.fill_hint,
             self.image_select, self.brightness, self.image_opacity,

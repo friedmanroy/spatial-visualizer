@@ -242,7 +242,7 @@ def results_html(result: celltyping.CellTypingResult) -> str:
         best = call.candidates[0] if call.candidates else None
         label = html.escape(call.label)
         if call.label == celltyping.UNKNOWN:
-            label = f'<span style="color:#888">{label}</span>'
+            label = f'<span style="color:var(--sv-text-faint)">{label}</span>'
         score = f"{best[1]:.1f}" if best else ""
         others = ", ".join(f"{html.escape(t)} ({s:.1f})" for t, s, _ in call.candidates[1:])
         if call.drivers:
@@ -255,8 +255,8 @@ def results_html(result: celltyping.CellTypingResult) -> str:
         rows.append(
             f"<tr><td>{html.escape(call.cluster)}</td><td style='text-align:right'>{call.n_cells:,}</td>"
             + (f"<td style='text-align:right'>{call.n_bins:,}</td>" if hexes else "") +
-            f"<td><b>{label}</b> <span style='color:#666'>{score}</span>"
-            f"<div style='color:#777;font-size:11px'>{others}</div></td>"
+            f"<td><b>{label}</b> <span style='color:var(--sv-text-muted)'>{score}</span>"
+            f"<div style='color:var(--sv-text-faint);font-size:11px'>{others}</div></td>"
             f"<td style='text-align:right'>{conf_text}</td></tr>"
         )
     return (
@@ -273,7 +273,7 @@ def results_html(result: celltyping.CellTypingResult) -> str:
         f"<code>{html.escape(result.confidence_column)}</code>.</div>"
         "<div style='max-height:260px;overflow-y:auto'>"
         "<table style='font-size:12px;border-collapse:collapse;width:100%'>"
-        "<tr style='text-align:left;border-bottom:1px solid #ddd'><th>Cluster</th>"
+        "<tr style='text-align:left;border-bottom:1px solid var(--sv-border)'><th>Cluster</th>"
         "<th style='text-align:right'>Cells</th>"
         + ("<th style='text-align:right'>Hexagons</th>" if hexes else "") + "<th style='padding-left:6px'>Suggested type</th>"
         "<th style='text-align:right'>Confidence</th></tr>"
@@ -289,7 +289,7 @@ def _units_html(result: celltyping.CellTypingResult, unit: str, hovered: str) ->
     for call in sorted(result.calls, key=lambda c: -c.n_cells):
         label = html.escape(call.label)
         if call.label == celltyping.UNKNOWN:
-            label = f'<span style="color:#888">{label}</span>'
+            label = f'<span style="color:var(--sv-text-faint)">{label}</span>'
         score = f"{call.candidates[0][1]:.1f}" if call.candidates else ""
         conf = call.mean_confidence
         rows.append(
@@ -311,7 +311,7 @@ def _units_html(result: celltyping.CellTypingResult, unit: str, hovered: str) ->
         f"shown when hovering a {hovered}, and as the field <code>{html.escape(result.confidence_column)}</code>.</div>"
         "<div style='max-height:260px;overflow-y:auto'>"
         "<table style='font-size:12px;border-collapse:collapse;width:100%'>"
-        "<tr style='text-align:left;border-bottom:1px solid #ddd'><th style='padding-left:6px'>Type</th>"
+        "<tr style='text-align:left;border-bottom:1px solid var(--sv-border)'><th style='padding-left:6px'>Type</th>"
         "<th style='text-align:right'>Cells</th>"
         + ("<th style='text-align:right'>Hexagons</th>" if hexes else "")
         + "<th style='text-align:right'>Score</th><th style='text-align:right'>Confidence</th></tr>"

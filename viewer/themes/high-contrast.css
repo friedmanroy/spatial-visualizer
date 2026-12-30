@@ -1,0 +1,32 @@
+/* High contrast: black on white, strong borders and focus outlines - for projectors and accessibility. */
+:host,
+:root {
+  --panel-primary-color: #0040c0;
+  --panel-on-background-color: #000000;
+  --panel-on-surface-color: #000000;
+  --panel-surface-color: #ffffff;
+  --panel-border-color: #000000;
+
+  --sv-app-bg: #ffffff;
+  --sv-canvas: #ffffff;
+  --sv-text: #000000;
+  --sv-text-muted: #1a1a1a;
+  --sv-text-faint: #3d3d3d;
+  --sv-surface: #ffffff;
+  --sv-surface-hover: #e6e6e6;
+  --sv-border: #000000;
+  --sv-dialog-bg: #ffffff;
+  --sv-backdrop: rgba(0, 0, 0, 0.7);
+  --sv-shadow: rgba(0, 0, 0, 0.5);
+  --sv-swatch-border: #000000;
+  --sv-danger: #a00000;
+  --sv-warning: #7a3d00;
+  --sv-success: #005a00;
+  --sv-note-text: #000000;
+  --sv-note-bg: #ffe58a;
+}
+
+:focus-visible {
+  outline: 3px solid #0040c0 !important;
+  outline-offset: 1px;
+}
