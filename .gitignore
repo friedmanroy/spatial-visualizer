@@ -7,8 +7,8 @@ __pycache__/
 # per-dataset UI choices (custom colors, enabled fields) - regenerated automatically
 cache/
 
-# raw data (the bundled pathways.json lives in viewer/data/)
-data/*.h5ad
+# raw data (the bundled pathways.json lives in viewer/data/, which this leaves alone)
+/data/
 
 # packaging build output
 build/
