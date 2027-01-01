@@ -143,6 +143,8 @@ unzip a newer version yourself instead, copy `cache/` into the new folder.
 - `%pip install <package>` (or `!pip install`, or the **Install** field) installs packages for the
   console into `cache/user-packages`, limited to the versions of the packages the app runs on, so
   an install can't break the app. App updates keep them.
+- **Reset packages…** (click twice to confirm) or `%pip reset -y` removes every package installed
+  from the console, to start over when they don't work together. Restart the app afterwards.
 - The code runs with your user's full rights, like any script you run yourself.
 
 **Large data**

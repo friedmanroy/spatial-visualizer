@@ -26,12 +26,22 @@ from . import cache
 USER_DIR = os.path.join(cache.CACHE_DIR, "user-packages")
 #: the app's packages and their versions, which installs may not change
 CONSTRAINTS_PATH = os.path.join(cache.CACHE_DIR, "user-packages-constraints.txt")
+#: left when a reset couldn't delete every file (some in use): the folder is emptied at next start
+RESET_MARKER = os.path.join(cache.CACHE_DIR, "user-packages.reset")
 #: the app itself (not on PyPI: never a constraint)
 _APP_DIST = "spatial-visualizer"
 
 
 def activate():
-    """Makes the console's packages importable (after the app's own)."""
+    """Makes the console's packages importable (after the app's own); first finishes a reset
+    that couldn't delete every file last time."""
+    if os.path.exists(RESET_MARKER):
+        shutil.rmtree(USER_DIR, ignore_errors=True)
+        if not os.path.exists(USER_DIR):
+            try:
+                os.remove(RESET_MARKER)
+            except OSError:
+                pass
     if os.path.isdir(USER_DIR) and USER_DIR not in sys.path:
         sys.path.append(USER_DIR)
     importlib.invalidate_caches()
@@ -164,14 +174,66 @@ def shell_output(command: str) -> list[str]:
     return lines
 
 
-USAGE = ("Usage: %pip install <package> [<package> ...] | %pip uninstall <package> ... | %pip list. "
+def installed() -> list[str]:
+    """"name version" of each package installed from the console."""
+    if not os.path.isdir(USER_DIR):
+        return []
+    return sorted(f"{d.metadata.get('Name')} {d.version}" for d in importlib.metadata.distributions(path=[USER_DIR])
+                  if d.metadata.get("Name"))
+
+
+def _loaded_from_user_dir() -> list[str]:
+    """Top-level modules already imported from USER_DIR (not the app's own copies of the same
+    package, which stay in use and need no restart)."""
+    root = os.path.realpath(USER_DIR) + os.sep
+    found = set()
+    for name, mod in list(sys.modules.items()):
+        path = getattr(mod, "__file__", None)
+        if path and os.path.realpath(path).startswith(root):
+            found.add(name.partition(".")[0])
+    return sorted(found)
+
+
+def reset(out=print) -> bool:
+    """Removes every package installed from the console (the whole USER_DIR). Files in use (e.g.
+    a loaded library on Windows) that can't be deleted now are deleted at the next start."""
+    names = installed()
+    if not os.path.exists(USER_DIR):
+        out("No packages installed from the console: nothing to reset.")
+        return True
+    imported = _loaded_from_user_dir()
+    failed = []
+    shutil.rmtree(USER_DIR, onexc=lambda func, path, exc: failed.append(path))
+    importlib.invalidate_caches()
+    out(f"Removed {len(names)} package(s) installed from the console" + (f": {', '.join(names)}." if names else "."))
+    if failed:
+        with open(RESET_MARKER, "w", encoding="utf-8") as f:
+            f.write("empty cache/user-packages at next start\n")
+        out(f"{len(failed)} file(s) are in use and are removed when the app next starts.")
+    if imported or failed:
+        out("Restart the app to finish" + (f" (already imported: {', '.join(imported)})." if imported else "."))
+    return True
+
+
+USAGE = ("Usage: %pip install <package> [<package> ...] | %pip uninstall <package> ... | %pip list | "
+         "%pip reset -y (removes every package installed from the console). "
          "Packages go into the app's cache folder (cache/user-packages), limited to the versions of "
          "the packages the app runs on.")
 
 
 def pip(args: list[str], out=print) -> bool:
-    """`%pip <args>` in the console: install, uninstall or list the console's packages with uv.
+    """`%pip <args>` in the console: install, uninstall, list or reset the console's packages.
     Prints what uv says through `out`; whether it worked."""
+    if args and args[0] == "reset":
+        if "-y" in args[1:] or "--yes" in args[1:]:
+            return reset(out)
+        names = installed()
+        if not names:
+            out("No packages installed from the console: nothing to reset.")
+            return True
+        out(f"This removes every package installed from the console: {', '.join(names)}. "
+            "To go ahead, run: %pip reset -y")
+        return True
     if not args or args[0] not in ("install", "uninstall", "list"):
         out(USAGE)
         return False
@@ -222,7 +284,8 @@ def pip(args: list[str], out=print) -> bool:
         return False
     activate()
     after = _user_top_levels()
-    stale = sorted({m for name, mods in after.items() if name in before for m in mods if m in sys.modules})
+    loaded = set(_loaded_from_user_dir())
+    stale = sorted({m for name, mods in after.items() if name in before for m in mods if m in loaded})
     if stale:
         out(f"Already imported: {', '.join(stale)}. Restart the app to use the newly installed version.")
     return True

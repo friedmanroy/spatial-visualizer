@@ -131,6 +131,11 @@ new object's parts replace the old one's.
 - Packages live under `cache/`, which updates keep, so **Help -> Check for updates** doesn't
   remove them.
 - Upgrading a package that's already imported needs an app restart; the console says so.
+- **Reset:** `%pip reset` lists the console's packages and asks for `%pip reset -y`, which
+  deletes `cache/user-packages`; the **Reset packages…** button runs it after a second click.
+  Files that can't be deleted now (in use on Windows) leave a `cache/user-packages.reset` marker
+  and are deleted at the next start, before the folder goes on `sys.path`. A restart is asked for
+  only when modules were imported from that folder.
 
 ## Security
 

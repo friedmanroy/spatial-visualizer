@@ -57,11 +57,16 @@ class CodeConsole:
         self.install_btn = pn.widgets.Button(name="Install", width=70,
                                              description="Installs the package(s) for use in this console "
                                                          "(as %pip install ... in a new cell)")
+        self.reset_btn = pn.widgets.Button(name="Reset packages…", button_type="light", width=125,
+                                           description="Removes every package installed from this console "
+                                                       "(click again to confirm)")
+        self._reset_armed = False
         self.package_info = pn.widgets.TooltipIcon(
             value="Packages are installed with uv into the app's cache folder (cache/user-packages), so app "
                   "updates keep them. They're limited to the versions of the packages the app runs on: one "
                   "needing other versions isn't installed. In a cell: %pip install <package> (or !pip "
-                  "install <package>), %pip uninstall <package>, %pip list.", margin=(8, 0, 0, 0))
+                  "install <package>), %pip uninstall <package>, %pip list. If installed packages stop "
+                  "working together, Reset packages (or %pip reset -y) removes them all.", margin=(8, 0, 0, 0))
         self.status = pn.pane.HTML("", margin=(10, 6, 0, 6), styles=HINT_STYLE)
         self.info = pn.widgets.TooltipIcon(value=" ", margin=(8, 0, 0, 0))
         self.names = pn.pane.HTML("", sizing_mode="stretch_width", margin=(10, 6, 0, 6), styles=HINT_STYLE)
@@ -73,13 +78,14 @@ class CodeConsole:
         self.keys = CellKeys(on_run=self._on_key)
         self.run_all_btn.on_click(self._on_run_all)
         self.install_btn.on_click(self._on_install)
+        self.reset_btn.on_click(self._on_reset)
         self.stop_btn.on_click(self._on_stop)
         self.add_btn.on_click(lambda e: self.keys.focus(self.add_cell().id))
         self.clear_btn.on_click(self._on_clear)
         self.layout = pn.Column(
             pn.Row(self.run_all_btn, self.stop_btn, self.add_btn, self.clear_btn, self.status,
                    pn.Spacer(sizing_mode="stretch_width"), self.info, margin=0),
-            pn.Row(self.names, self.package, self.install_btn, self.package_info, margin=0,
+            pn.Row(self.names, self.package, self.install_btn, self.reset_btn, self.package_info, margin=0,
                    sizing_mode="stretch_width"),
             self.cell_column, self.keys, sizing_mode="stretch_both", margin=0)
         self.add_cell()
@@ -241,6 +247,27 @@ class CodeConsole:
             cell = last if not last.code().strip() else self.add_cell()
             cell.set_code(f"%pip install {names}")
             self.request(cell)
+
+    async def _on_reset(self, event=None):
+        """First click: asks to click again (for a few seconds); second: runs %pip reset -y in a cell."""
+        if not self._reset_armed:
+            self._reset_armed = True
+            self.reset_btn.param.update(name="Click to confirm", button_type="danger")
+
+            async def disarm():
+                await asyncio.sleep(5)
+                if self._reset_armed:
+                    self._reset_armed = False
+                    self.reset_btn.param.update(name="Reset packages…", button_type="light")
+
+            pn.state.execute(disarm)
+            return
+        self._reset_armed = False
+        self.reset_btn.param.update(name="Reset packages…", button_type="light")
+        last = self.cells[-1]
+        cell = last if not last.code().strip() else self.add_cell()
+        cell.set_code("%pip reset -y")
+        self.request(cell)
 
     def request(self, cell: "_Cell", advance: bool = False, stop_on_error: bool = False):
         """Runs the cell (after those already waiting). `advance`: then the cursor moves to the next
