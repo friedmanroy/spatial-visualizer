@@ -432,6 +432,14 @@ def _make_shell(engine: "Engine"):
     config.HistoryManager.enabled = False
     shell = InteractiveShell(config=config, user_ns=engine.namespace)
     shell.display_pub = Publisher(shell=shell)
+
+    def pip_magic(line: str):
+        """%pip install / uninstall / list: the console's own packages (user_packages)."""
+        import shlex
+        from . import user_packages
+        user_packages.pip(shlex.split(line, posix=os.name != "nt"))
+
+    shell.register_magic_function(pip_magic, "line", "pip")
     return shell
 
 
@@ -445,6 +453,8 @@ class Engine:
         self._outputs: list[Output] | None = None
         self._shell = None
         self._installed = False
+        from . import user_packages
+        user_packages.activate()  # packages installed from the console before
         self.provided = Provided()  # the columns provided to the last cell (their names)
         self._lines: dict[int, list[str]] = {}
 

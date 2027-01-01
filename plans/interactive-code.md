@@ -113,14 +113,16 @@ new object's parts replace the old one's.
 
 ## Installing packages
 
-- `%pip install <pkg>` (and a **Install package…** field in the panel) run the uv binary the
-  release ships (`uv/<platform>/uv`, else `uv` on PATH) as
-  `uv pip install --target cache/user-packages --constraint <app pins> <pkg>`.
-- `cache/user-packages` is added to `sys.path` at start and after each install, so new imports
-  work at once.
-- The constraints file is exported from `uv.lock`, so an install can't change a package the app
-  pins (numpy, scanpy, pandas…). A package that needs other versions fails to install with uv's
-  message, instead of breaking the app.
+- `%pip install <pkg>` / `%pip uninstall <pkg>` / `%pip list` in a cell, and an **Install** field
+  in the panel (it runs `%pip install ...` as a cell), use the uv binary the release ships
+  (`uv/<platform>/uv`, else `uv` on PATH) (`user_packages.py`):
+  `uv pip install --target cache/user-packages --python <the app's Python> --constraints <pins> <pkg>`.
+- `cache/user-packages` is put at the end of `sys.path` when the console starts and after each
+  install, so new imports work at once and the app's own packages always come first.
+- The constraints file pins every package the app has to its installed version (written from
+  `importlib.metadata` before each install), so an install can't change a package the app runs
+  on. A package that needs other versions fails to install with uv's message instead of breaking
+  the app. Asking for a package the app already has says so and uses the app's version.
 - Packages live under `cache/`, which updates keep, so **Help -> Check for updates** doesn't
   remove them.
 - Upgrading a package that's already imported needs an app restart; the console says so.
@@ -137,4 +139,4 @@ console must not ship in any version served on a network address. Noted in the R
    `.obs` sync, shape check with fallback, tooltip. (Done.)
 2. Full sync table (obsm, X values, var, uns). (Done.)
 3. Layers loading. (Done.)
-4. Package installs.
+4. Package installs. (Done.)

@@ -1,0 +1,195 @@
+"""Packages installed from the interactive code console (plans/interactive-code.md, phase 4).
+
+They go into a folder of their own under the app's cache folder (USER_DIR), never into the app's
+environment, so an update of the app (which keeps cache/) doesn't remove them and they can't
+change a package the app runs on: every install is limited to the versions of the packages the
+app has (a constraints file written from what's installed), so one that needs other versions
+fails to install with uv's message instead of breaking the app. USER_DIR is put at the end of
+sys.path, after the app's own packages.
+
+The installer is uv: the copy a release zip brings (uv/<platform>/uv), else one on the PATH.
+"""
+from __future__ import annotations
+
+import importlib
+import importlib.metadata
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+
+from . import cache
+
+#: where the console's packages are installed
+USER_DIR = os.path.join(cache.CACHE_DIR, "user-packages")
+#: the app's packages and their versions, which installs may not change
+CONSTRAINTS_PATH = os.path.join(cache.CACHE_DIR, "user-packages-constraints.txt")
+#: the app itself (not on PyPI: never a constraint)
+_APP_DIST = "spatial-visualizer"
+
+
+def activate():
+    """Makes the console's packages importable (after the app's own)."""
+    if os.path.isdir(USER_DIR) and USER_DIR not in sys.path:
+        sys.path.append(USER_DIR)
+    importlib.invalidate_caches()
+
+
+def find_uv() -> str | None:
+    """The uv a release zip brings, else one on the PATH (or where its installer puts it)."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    machine = platform.machine().lower()
+    arm = machine in ("arm64", "aarch64")
+    if sys.platform == "win32":
+        bundled = os.path.join(root, "uv", "windows", "uv.exe")
+    elif sys.platform == "darwin":
+        bundled = os.path.join(root, "uv", "mac-arm64" if arm else "mac-x64", "uv")
+    else:
+        bundled = os.path.join(root, "uv", "linux-arm64" if arm else "linux-x64", "uv")
+    if os.path.isfile(bundled):
+        return bundled
+    found = shutil.which("uv")
+    if found:
+        return found
+    exe = "uv.exe" if sys.platform == "win32" else "uv"
+    for folder in (os.path.join(os.path.expanduser("~"), ".local", "bin"),
+                   os.path.join(os.path.expanduser("~"), ".cargo", "bin")):
+        if os.path.isfile(os.path.join(folder, exe)):
+            return os.path.join(folder, exe)
+    return None
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _in_user_dir(dist) -> bool:
+    try:
+        return os.path.abspath(str(dist.locate_file(""))).startswith(os.path.abspath(USER_DIR))
+    except Exception:
+        return False
+
+
+def app_packages() -> dict[str, str]:
+    """{normalized name: version} of the packages the app runs on (not the console's own)."""
+    out = {}
+    for dist in importlib.metadata.distributions():
+        name = dist.metadata.get("Name")
+        if name and _norm(name) != _APP_DIST and not _in_user_dir(dist):
+            out.setdefault(_norm(name), dist.version)
+    return out
+
+
+def write_constraints() -> str:
+    """Writes the app's packages, each pinned to its version, as a constraints file."""
+    os.makedirs(os.path.dirname(CONSTRAINTS_PATH), exist_ok=True)
+    lines = [f"{name}=={version}" for name, version in sorted(app_packages().items())]
+    with open(CONSTRAINTS_PATH, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return CONSTRAINTS_PATH
+
+
+def _requested_name(spec: str) -> str | None:
+    """The package name at the start of a requirement ("scvi-tools>=1.0" -> "scvi-tools")."""
+    m = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", spec)
+    return m.group(1) if m and not spec.startswith("-") and "/" not in spec and "://" not in spec else None
+
+
+def _user_top_levels() -> dict[str, set[str]]:
+    """{normalized package name: its top-level modules} of the console's packages."""
+    out = {}
+    if not os.path.isdir(USER_DIR):
+        return out
+    for dist in importlib.metadata.distributions(path=[USER_DIR]):
+        name = dist.metadata.get("Name")
+        if not name:
+            continue
+        top = set()
+        text = dist.read_text("top_level.txt")
+        if text:
+            top.update(t.strip() for t in text.splitlines() if t.strip())
+        else:
+            for f in dist.files or ():
+                first = str(f).replace("\\", "/").split("/")[0]
+                if not first.endswith((".dist-info", ".data")) and first != "..":
+                    top.add(first[:-3] if first.endswith(".py") else first)
+        out[_norm(name)] = top
+    return out
+
+
+def _stream(cmd: list[str], out) -> int:
+    """Runs `cmd`, passing each line it writes to `out`; its exit code. Stopped (KeyboardInterrupt
+    in this thread): the process is ended too."""
+    env = {**os.environ, "NO_COLOR": "1", "UV_NO_PROGRESS": "1"}
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+                            encoding="utf-8", errors="replace")
+    try:
+        for line in proc.stdout:
+            out(line.rstrip("\n"))
+        return proc.wait()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+USAGE = ("Usage: %pip install <package> [<package> ...] | %pip uninstall <package> ... | %pip list. "
+         "Packages go into the app's cache folder (cache/user-packages), limited to the versions of "
+         "the packages the app runs on.")
+
+
+def pip(args: list[str], out=print) -> bool:
+    """`%pip <args>` in the console: install, uninstall or list the console's packages with uv.
+    Prints what uv says through `out`; whether it worked."""
+    if not args or args[0] not in ("install", "uninstall", "list"):
+        out(USAGE)
+        return False
+    uv = find_uv()
+    if uv is None:
+        out("Can't install: uv (the tool the app installs with) wasn't found. Start the app with its "
+            "launcher, or install uv from https://docs.astral.sh/uv/.")
+        return False
+    command, rest = args[0], args[1:]
+    if command == "list":
+        if not os.path.isdir(USER_DIR):
+            out("No packages installed from the console yet.")
+            return True
+        return _stream([uv, "pip", "list", "--target", USER_DIR], out) == 0
+    if command == "uninstall":
+        rest = [a for a in rest if a not in ("-y", "--yes")]
+        if not rest:
+            out(USAGE)
+            return False
+        ok = _stream([uv, "pip", "uninstall", "--target", USER_DIR, *rest], out) == 0
+        importlib.invalidate_caches()
+        if ok:
+            out("Modules already imported stay loaded until the app is restarted.")
+        return ok
+    # install: leave out what the app already has (it's used as it is, at the app's version)
+    have = app_packages()
+    wanted = []
+    for spec in rest:
+        name = _requested_name(spec)
+        if name is not None and _norm(name) in have and not spec.startswith("-"):
+            out(f"{name} {have[_norm(name)]} is already part of the app: that version is used.")
+            continue
+        wanted.append(spec)
+    if not any(not w.startswith("-") for w in wanted):
+        return True
+    before = _user_top_levels()
+    cmd = [uv, "pip", "install", "--target", USER_DIR, "--python", sys.executable,
+           "--constraints", write_constraints(), *wanted]
+    ok = _stream(cmd, out) == 0
+    if not ok:
+        out("Not installed (uv's message above says why). A package that needs other versions of the "
+            "packages the app runs on can't be installed next to the app; one with no ready-made build "
+            "for this computer needs a compiler.")
+        return False
+    activate()
+    after = _user_top_levels()
+    stale = sorted({m for name, mods in after.items() if name in before for m in mods if m in sys.modules})
+    if stale:
+        out(f"Already imported: {', '.join(stale)}. Restart the app to use the newly installed version.")
+    return True

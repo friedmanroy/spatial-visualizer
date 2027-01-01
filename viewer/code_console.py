@@ -48,17 +48,28 @@ class CodeConsole:
                                                       "not in the middle of a long numpy / scanpy step)")
         self.clear_btn = pn.widgets.Button(name="Clear output", button_type="light", width=110,
                                            description="Removes the cells shown below; variables are kept")
+        self.package = pn.widgets.TextInput(placeholder="Package(s) to install, e.g. squidpy", width=230,
+                                            margin=(5, 2, 5, 12))
+        self.install_btn = pn.widgets.Button(name="Install", width=70,
+                                             description="Installs the package(s) for use in this console "
+                                                         "(as %pip install ... in a cell)")
+        self.package_info = pn.widgets.TooltipIcon(
+            value="Packages are installed with uv into the app's cache folder (cache/user-packages), so app "
+                  "updates keep them. They're limited to the versions of the packages the app runs on: one "
+                  "needing other versions isn't installed. In a cell: %pip install <package>, "
+                  "%pip uninstall <package>, %pip list.", margin=(8, 0, 0, 0))
         self.status = pn.pane.HTML("", margin=(10, 6, 0, 6), styles=HINT_STYLE)
         self.info = pn.widgets.TooltipIcon(value=" ", margin=(8, 0, 0, 0))
         self.names = pn.pane.HTML("", sizing_mode="stretch_width", margin=(2, 6), styles=HINT_STYLE)
         self.cells = pn.Column(sizing_mode="stretch_both", scroll=True, margin=(4, 5), min_height=120,
                                auto_scroll_limit=100000)
         self.run_btn.on_click(self._on_run)
+        self.install_btn.on_click(self._on_install)
         self.stop_btn.on_click(self._on_stop)
         self.clear_btn.on_click(lambda e: self.cells.clear())
         self.layout = pn.Column(
-            pn.Row(self.run_btn, self.stop_btn, self.clear_btn, self.status, pn.Spacer(sizing_mode="stretch_width"),
-                   self.info, margin=0),
+            pn.Row(self.run_btn, self.stop_btn, self.clear_btn, self.package, self.install_btn, self.package_info,
+                   self.status, pn.Spacer(sizing_mode="stretch_width"), self.info, margin=0),
             self.names, self.editor, self.cells, sizing_mode="stretch_both", margin=0)
         self._listening = None
         self.layers_note = ""  # what reading the file's layers gave (for the (?) text)
@@ -173,13 +184,22 @@ class CodeConsole:
 
     # ---------------------------------------------------------------- running
     async def _on_run(self, event=None):
-        code = self.editor.value or ""
+        await self._run_code(self.editor.value or "")
+
+    async def _on_install(self, event=None):
+        names = (self.package.value or "").strip()
+        if names and not self.running:
+            self.package.value = ""
+            await self._run_code(f"%pip install {names}")
+
+    async def _run_code(self, code: str):
         ds = self._dataset()
         if self.running or not code.strip() or ds is None:
             return
         session_log.action("interactive code: run cell\n" + code)
         self.running = True
-        self.run_btn.disabled, self.stop_btn.disabled = True, False
+        self.run_btn.disabled = self.install_btn.disabled = True
+        self.stop_btn.disabled = False
         self.status.object = "Running…"
         self.set_modal(True)
         ns = self.engine.namespace
@@ -200,7 +220,8 @@ class CodeConsole:
         finally:
             self.running = False
             self.set_modal(False)
-            self.run_btn.disabled, self.stop_btn.disabled = False, True
+            self.run_btn.disabled = self.install_btn.disabled = False
+            self.stop_btn.disabled = True
         with pn.io.hold():
             self._show_cell(code, result)
             self.status.object = "" if result.ok else ("Stopped." if result.interrupted else "Finished with an error.")
