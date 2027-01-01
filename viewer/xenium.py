@@ -35,7 +35,7 @@ MIN_QV = 20.0
 #: the transcript index's tiles: about this many across the sample's longest side
 _INDEX_TILES = 160
 #: raised when the transcript index layout changes, so older indexes are built again
-_INDEX_VERSION = 1
+_INDEX_VERSION = 2  # 2: z (depth) kept too
 
 
 def xenium_dir(path: str) -> str | None:
@@ -319,9 +319,10 @@ def _ranges(starts: np.ndarray, lengths: np.ndarray) -> np.ndarray:
 
 
 class TranscriptIndex:
-    """The run's gene-panel transcripts (qv >= MIN_QV): x, y and gene, sorted into a grid of
-    tiles and memory-mapped from the cache folder, so a view's transcripts are found by
-    reading only the tiles under it."""
+    """The run's gene-panel transcripts (qv >= MIN_QV): x, y, gene (and z, the depth in the
+    section, where the file has it), sorted into a grid of tiles and memory-mapped from the
+    cache folder, so a view's transcripts are found by reading only the tiles under it.
+    Queries take an optional depth range `z_range` (lowest, highest; None for no limit)."""
 
     def __init__(self, folder: str, meta: dict):
         self.meta = meta
@@ -331,6 +332,7 @@ class TranscriptIndex:
         self.x = np.load(os.path.join(d, "x.npy"), mmap_mode="r")
         self.y = np.load(os.path.join(d, "y.npy"), mmap_mode="r")
         self.gene = np.load(os.path.join(d, "gene.npy"), mmap_mode="r")
+        self.z = np.load(os.path.join(d, "z.npy"), mmap_mode="r") if meta.get("z") else None
         self.tile_start = np.load(os.path.join(d, "tile_start.npy"))
         self.x0, self.y0, self.size = meta["x0"], meta["y0"], meta["tile"]
         self.nx, self.ny = meta["nx"], meta["ny"]
@@ -342,6 +344,30 @@ class TranscriptIndex:
 
     def __len__(self) -> int:
         return len(self.x)
+
+    @property
+    def has_depth(self) -> bool:
+        """Whether the transcripts have depths that differ (a 3-D position)."""
+        z = self.meta.get("z")
+        return bool(z) and z[1] > z[0]
+
+    def depth_sample(self, n: int = 1_000_000) -> np.ndarray:
+        """At most `n` of the transcripts' depths, spread evenly over them (for a histogram)."""
+        if self.z is None or not len(self.z):
+            return np.zeros(0, np.float32)
+        return np.asarray(self.z[::max(1, len(self.z) // n)])
+
+    def _in(self, x, y, box, rows, z_range) -> np.ndarray:
+        """Mask of the transcripts (x, y; `rows` of the arrays, a slice or indices) in `box` and `z_range`."""
+        x0, x1, y0, y1 = box
+        keep = (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
+        if z_range is not None and self.z is not None and (z_range[0] is not None or z_range[1] is not None):
+            z = np.asarray(self.z[rows])
+            if z_range[0] is not None:
+                keep &= z >= z_range[0]
+            if z_range[1] is not None:
+                keep &= z <= z_range[1]
+        return keep
 
     @classmethod
     def open(cls, folder: str) -> TranscriptIndex | None:
@@ -403,38 +429,53 @@ class TranscriptIndex:
             total += int(self._tile_counts[int(code)][ty0:ty1 + 1, tx0:tx1 + 1].sum())
         return total
 
-    def count(self, box, limit: int) -> int:
-        """How many transcripts (of every gene) are in `box`: exactly while that's near `limit`
-        or under it, else the quick upper bound (already well over it)."""
+    def count(self, box, limit: int, z_range=None) -> int:
+        """How many transcripts (of every gene; within `z_range`) are in `box`: exactly while
+        that's near `limit` or under it, else the quick upper bound (already well over it)."""
         upper = self.count_upper(box)
         if upper > 4 * limit:
             return upper
-        x0, x1, y0, y1 = box
         n = 0
         for a, b in self._tile_slices(box):
             if b > a:
                 x, y = np.asarray(self.x[a:b]), np.asarray(self.y[a:b])
-                n += int(np.count_nonzero((x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)))
+                n += int(np.count_nonzero(self._in(x, y, box, slice(a, b), z_range)))
         return n
 
-    def query(self, box, codes: np.ndarray | None):
-        """(x, y, gene code) of the transcripts in `box` - of the genes `codes` only, if given."""
-        x0, x1, y0, y1 = box
+    def query(self, box, codes: np.ndarray | None, z_range=None):
+        """(x, y, gene code) of the transcripts in `box` (and `z_range`) - of the genes
+        `codes` only, if given."""
         if codes is not None:  # each gene's own transcripts: no need to look at the others
             pos = np.sort(np.concatenate([self.positions(int(c)) for c in codes])) if len(codes) else np.zeros(0, int)
             x, y = np.asarray(self.x[pos]), np.asarray(self.y[pos])
-            keep = (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
+            keep = self._in(x, y, box, pos, z_range)
             return x[keep], y[keep], np.asarray(self.gene[pos[keep]])
         xs, ys, gs = [], [], []
         for a, b in self._tile_slices(box):
             if b <= a:
                 continue
             x, y = np.asarray(self.x[a:b]), np.asarray(self.y[a:b])
-            keep = (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
+            keep = self._in(x, y, box, slice(a, b), z_range)
             xs.append(x[keep]), ys.append(y[keep]), gs.append(np.asarray(self.gene[a:b])[keep])
         if not xs:
             return np.zeros(0, np.float32), np.zeros(0, np.float32), np.zeros(0, np.int16)
         return np.concatenate(xs), np.concatenate(ys), np.concatenate(gs)
+
+
+def may_have_depth(folder: str) -> bool:
+    """Whether the run's transcripts have depths (z) that differ: from its index if built,
+    else whether its transcripts.parquet has a z_location column at all."""
+    if not os.path.exists(os.path.join(folder, "transcripts.parquet")):
+        return False
+    meta = _read_index_meta(folder)
+    if meta is not None:
+        z = meta.get("z")
+        return bool(z) and z[1] > z[0]
+    import pyarrow.parquet as pq
+    try:
+        return "z_location" in pq.read_schema(os.path.join(folder, "transcripts.parquet")).names
+    except Exception:
+        return False
 
 
 def _index_dir(folder: str) -> str:
@@ -460,10 +501,11 @@ def _build_index(folder: str, report):
     names = set(pf.schema_arrow.names)
     n_total = pf.metadata.num_rows
     report(f"Indexing the {n_total:,} transcripts (first time only)")
-    cols = ["feature_name", "x_location", "y_location"] + [c for c in ("qv", "is_gene", "codeword_category")
-                                                          if c in names]
+    has_z = "z_location" in names
+    cols = ["feature_name", "x_location", "y_location"] + [c for c in ("z_location", "qv", "is_gene",
+                                                                      "codeword_category") if c in names]
     gene_code: dict[str, int] = {}
-    xs, ys, gs = [], [], []
+    xs, ys, zs, gs = [], [], [], []
     for i in range(pf.num_row_groups):
         t = pf.read_row_group(i, columns=cols)
         keep = np.ones(t.num_rows, bool)
@@ -480,11 +522,14 @@ def _build_index(folder: str, report):
         codes = local[feat.indices.to_numpy(zero_copy_only=False)]
         xs.append(t["x_location"].to_numpy().astype(np.float32)[keep])
         ys.append(t["y_location"].to_numpy().astype(np.float32)[keep])
+        if has_z:
+            zs.append(t["z_location"].to_numpy().astype(np.float32)[keep])
         gs.append(codes[keep])
         if (i + 1) % 5 == 0:
             report(f"Indexing the transcripts (first time only): read {i + 1} of {pf.num_row_groups} parts")
     x, y, g = np.concatenate(xs), np.concatenate(ys), np.concatenate(gs)
-    del xs, ys, gs
+    z = np.concatenate(zs) if has_z else None
+    del xs, ys, zs, gs
     # Drop the codes no kept transcript has, so every gene listed is a panel gene.
     used = np.unique(g)
     remap = np.full(len(gene_code), -1, np.int32)
@@ -509,9 +554,14 @@ def _build_index(folder: str, report):
     np.save(os.path.join(d, "x.npy"), x[order])
     np.save(os.path.join(d, "y.npy"), y[order])
     np.save(os.path.join(d, "gene.npy"), g[order])
+    z_span = None
+    if z is not None and len(z):
+        np.save(os.path.join(d, "z.npy"), z[order])
+        z_span = [float(z.min()), float(z.max())]
     np.save(os.path.join(d, "tile_start.npy"), tile_start)
     meta = {"version": _INDEX_VERSION, "genes": genes, "x0": x0, "y0": y0, "tile": size, "nx": nx, "ny": ny,
-            "n": int(len(x)), "source": folder}
+            "n": int(len(x)), "source": folder,
+            "z": z_span}
     tmp = os.path.join(d, "meta.json.tmp")
     with open(tmp, "w") as f:
         json.dump(meta, f)

@@ -1368,6 +1368,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         n_samples=n_samples, hexes=hexes, controls=controls,
         color_by=controls.layout, regions_card=regions_panel.card, region_de=regions_panel.de_layout,
         group_de_card=group_de.card, display_card=display_card, hex_filter=state.hex_filter.layout,
+        depth_card=None if xen is None else xen.depth_card,
         leiden_items=leiden_items, typing_items=typing_items, prepare_typing=prepare_typing,
         save_controls=save_controls, save_figure_status=save_figure_status,
         save_h5ad_button=save_h5ad_button, save_h5ad_status=save_h5ad_status,

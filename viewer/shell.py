@@ -153,6 +153,8 @@ class _Frame:
                 **({"Samples": Collapsible(*parts.samples_panel.card_items, title="Samples", collapsed=True)}
                    if parts.n_samples > 1 else {}),
                 "Display": parts.display_card}
+            if parts.depth_card is not None:  # Xenium transcripts with depths (z)
+                self.panels[SPATIAL]["Transcript depth"] = parts.depth_card
             if parts.hexes:
                 self.panels[SPATIAL]["Hexagon filter"] = Collapsible(parts.hex_filter, title="Hexagon filter",
                                                                       collapsed=True)

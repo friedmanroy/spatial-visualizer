@@ -1,8 +1,8 @@
 """A range filter: a double-ended slider with the values' histogram above it (on the same axis,
 the kept range in color) - the Preprocessing filters' (genes: cells detected in, total counts;
 cells: genes detected, total counts, % of counts from mitochondrial / ribosomal / hemoglobin
-genes). Counts are on a log scale (the slider runs over log10(value + 1)); percentages on a
-linear one (`log=False`)."""
+genes) and Xenium transcripts' depth. Counts are on a log scale (the slider runs over
+log10(value + 1)); percentages and depths on a linear one (`log=False`, with their `unit`)."""
 from __future__ import annotations
 
 import base64
@@ -24,8 +24,11 @@ _FORMAT = CustomJSTickFormatter(code="""
 const v = Math.pow(10, tick) - 1;
 return v < 10 ? v.toFixed(1).replace(/\\.0$/, '') : Math.round(v).toLocaleString();
 """)
-#: a linear slider's values are percentages
-_PERCENT_FORMAT = CustomJSTickFormatter(code="return tick.toFixed(1).replace(/\\.0$/, '') + '%';")
+
+
+def _linear_format(unit: str) -> CustomJSTickFormatter:
+    """A linear slider's values, with their unit ('%', ' µm')."""
+    return CustomJSTickFormatter(code=f"return tick.toFixed(1).replace(/\\.0$/, '') + {unit!r};")
 
 
 def to_log(values) -> np.ndarray:
@@ -35,13 +38,17 @@ def to_log(values) -> np.ndarray:
 class LogRangeFilter:
     """`on_change()` is called when the slider is let go (or set_values changes what's kept)."""
 
-    def __init__(self, name: str, description: str, on_change=None, log: bool = True):
-        """`log`: values are counts, on a log scale; else percentages, on a linear one."""
+    def __init__(self, name: str, description: str, on_change=None, log: bool = True, unit: str = "%",
+                 from_zero: bool = True):
+        """`log`: values are counts, on a log scale; else on a linear one, in `unit` ('%',
+        ' µm'), starting at 0 if `from_zero`, else at the lowest value."""
         self.on_change = on_change or (lambda: None)
         self.is_log = log
+        self.unit = unit
+        self.from_zero = from_zero or log
         self.slider = pn.widgets.RangeSlider(
             name=name, start=0.0, end=1.0, value=(0.0, 1.0), step=0.01,
-            format=_FORMAT if log else _PERCENT_FORMAT,
+            format=_FORMAT if log else _linear_format(unit),
             sizing_mode="stretch_width", margin=(0, 10, 6, 10),
         )
         row, _ = with_tooltip(self.slider, description, sizing_mode="stretch_width", icon_top=4)
@@ -60,11 +67,12 @@ class LogRangeFilter:
         first = self._log is None
         old_start, old_end = self.slider.start, self.slider.end
         lo, hi = self.slider.value
-        end = max(float(log.max(initial=0.0)), 0.01)
+        start = 0.0 if self.from_zero or not len(log) else float(log.min())
+        end = max(float(log.max(initial=0.0)), start + 0.01)
         self._log = log
-        lo = 0.0 if first or lo <= old_start + 1e-9 else min(lo, end)
+        lo = start if first or lo <= old_start + 1e-9 else min(max(lo, start), end)
         hi = end if first or hi >= old_end - 1e-9 else min(max(hi, lo), end)
-        self.slider.param.update(start=0.0, end=end, step=end / 1000, value=(lo, hi))
+        self.slider.param.update(start=start, end=end, step=(end - start) / 1000, value=(lo, hi))
         self._draw()
 
     def reset(self):
@@ -96,7 +104,7 @@ class LogRangeFilter:
         if self.is_log:
             fmt = lambda v: f"{10 ** v - 1:,.0f}" if 10 ** v - 1 >= 10 else f"{10 ** v - 1:.1f}".rstrip("0").rstrip(".")
         else:
-            fmt = lambda v: f"{v:.1f}".rstrip("0").rstrip(".") + "%"
+            fmt = lambda v: f"{v:.1f}".rstrip("0").rstrip(".") + self.unit
         if lo is None and hi is None:
             return ""
         if hi is None:

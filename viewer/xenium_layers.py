@@ -10,7 +10,8 @@ view (plus a margin around it, so small pans need nothing new) once it has settl
 - Outlines: drawn while at most outline_max() cells are in view (one line, broken between
   polygons, so tens of thousands of them stay quick).
 - Transcripts: those of the genes in the Gene view's channels, in the channel's color, or all
-  of them in black - drawn while at most the view budget of them are in view.
+  of them in black - drawn while at most the view budget of them are in view. Where the files
+  give their depth in the section (z), the Transcript depth panel shows only those within a range.
 
 Nothing is drawn with all samples side by side, or for a sample moved on the Align image tab
 (the layers are in the run's own microns).
@@ -24,7 +25,9 @@ import panel as pn
 from bokeh.models import ColumnDataSource
 
 from . import alignment, background, xenium
+from .collapsible import Collapsible
 from .color_controls import HINT_STYLE
+from .range_filter import LogRangeFilter
 from .colors import pack_color
 from .state import ALL_SAMPLES
 
@@ -174,6 +177,7 @@ class XeniumLayers:
         self.fill_cells.param.watch(self._on_fill_toggle, "value")
         self._on_outline_color(None)
         self._update_hint()
+        self._build_depth()
 
     # -- public ---------------------------------------------------------------------------
 
@@ -468,6 +472,63 @@ class XeniumLayers:
         self._covered["outlines"] = (key, wide)
         self._notes["outlines"] = f"{what} outlines of {n_view:,} cells"
 
+    # -- transcript depth -------------------------------------------------------------------
+
+    def _build_depth(self):
+        """The Transcript depth panel (depth_card), only if a run's transcripts have depths
+        (z) that differ - else depth_card is None."""
+        self.depth = self.depth_card = None
+        depth_runs = [r for r in self.runs if xenium.may_have_depth(r.folder)]
+        if not depth_runs:
+            return
+        self.depth = LogRangeFilter(
+            "Depth in the section (z)",
+            "Each transcript's depth in the tissue section, as Xenium located it (µm); the histogram shows "
+            "how many are at each depth. Only the transcripts within the range are drawn - narrow it to "
+            "look at one slab of the section at a time. Cells, outlines and the image don't change.",
+            on_change=self._on_depth, log=False, unit=" µm", from_zero=False)
+        self.depth_info = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 10))
+        self.depth_card = Collapsible(self.depth.layout, self.depth_info, title="Transcript depth", collapsed=True)
+
+        def compute():
+            parts = [index.depth_sample() for r in depth_runs
+                     if (index := r.transcripts()) is not None and index.has_depth]
+            return np.concatenate(parts) if parts else np.zeros(0, np.float32)
+
+        def apply(z):
+            if len(z):
+                self.depth.set_values(z)
+            self._update_depth_info(z)
+
+        background.run_later(compute, apply, doc=self.fig.document or pn.state.curdoc)
+
+    def _update_depth_info(self, z=None):
+        if self.depth is None:
+            return
+        if z is not None and not len(z):
+            self.depth_info.object = "These transcripts all have the same depth: there's nothing to filter."
+            return
+        kept = self.depth.describe()
+        lo, hi = self.depth.slider.start, self.depth.slider.end
+        self.depth_info.object = (f"Showing transcripts {kept} deep" if kept else "Showing transcripts at every depth") + (
+            f" (they span {lo:.1f} to {hi:.1f} µm).")
+
+    def _z_range(self):
+        """(lowest, highest) depth shown (None: no limit), or None for every depth."""
+        if self.depth is None:
+            return None
+        lo, hi = self.depth.bounds()
+        return None if lo is None and hi is None else (lo, hi)
+
+    def _on_depth(self):
+        self._update_depth_info()
+        box = self.get_box()
+        if box is not None and self._usable(self.get_sample()):
+            self._update_transcripts(box, force=True)
+            self._update_hint()
+            self._sync_cells_hidden()
+            self.on_note()
+
     # -- transcripts -------------------------------------------------------------------------
 
     def _tx_request(self):
@@ -495,8 +556,11 @@ class XeniumLayers:
                 self.tx_src.data = {"x": np.zeros(0, np.float32), "y": np.zeros(0, np.float32), "c": np.zeros(0, np.uint32)}
             return
         index, codes, colors, label = req
+        z_range = self._z_range()
+        if z_range is not None and index.has_depth:
+            label += f", {self.depth.describe()} deep"
         budget = int(self.view_budget())
-        if index.count(box, budget) > budget:  # zoomed out: the cells, not transcripts
+        if index.count(box, budget, z_range) > budget:  # zoomed out: the cells, not transcripts
             self._tokens["transcripts"] += 1
             self._covered["transcripts"] = None
             self._notes["transcripts"] = f"zoom in to see the transcripts ({label})"
@@ -504,7 +568,7 @@ class XeniumLayers:
                 self.tx_src.data = {"x": np.zeros(0, np.float32), "y": np.zeros(0, np.float32), "c": np.zeros(0, np.uint32)}
             return
         key = (self.run.folder, None if codes is None else tuple(int(c) for c in codes),
-               tuple(sorted((colors or {}).items())))
+               tuple(sorted((colors or {}).items())), z_range)
         cov = self._covered["transcripts"]
         if not force and cov is not None and cov[0] == key and _contains(cov[1], box):
             # What's drawn covers the view: only the count in view changed.
@@ -519,7 +583,7 @@ class XeniumLayers:
         def compute():
             if token != self._tokens["transcripts"]:  # the view moved on while this waited
                 return None
-            x, y, g = index.query(wide, codes)
+            x, y, g = index.query(wide, codes, z_range)
             n_view = int(np.count_nonzero(_in_box(np.column_stack([x, y]), box))) if len(x) else 0
             return x, y, g, n_view
 
