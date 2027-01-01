@@ -45,8 +45,9 @@ def _dispatch_error(exc: BaseException):
 
 def build() -> pn.viewable.Viewable:
     # tabulator: the Cell types tab's editable table needs its JS loaded up front;
+    # codeeditor: the Interactive code console's editor (Ace);
     # notifications: tells the user when a file dialog can't be opened (viewer.file_picker)
-    pn.extension("tabulator", notifications=True)
+    pn.extension("tabulator", "codeeditor", notifications=True)
     # Before anything is made: components take the theme's design when they're created.
     themes.apply(cache.get_setting("theme"))
     state = AppState()

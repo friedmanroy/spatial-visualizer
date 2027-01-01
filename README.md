@@ -201,6 +201,12 @@ folder, after starting the app once with the launcher, with `uv/mac-arm64/uv` (m
 from there). `uv.lock` pins everything they pull in; the launchers install exactly that
 (`uv run --frozen`), so after changing dependencies run `uv lock` and commit `uv.lock`.
 
+**Served locally only** - the app is meant to run on the user's own computer: `cli.py` binds the
+server to `localhost`, and it must stay that way. The planned interactive code console
+([plans/interactive-code.md](plans/interactive-code.md)) runs whatever Python is typed into it
+with the user's full rights, so serving the app on a network address would let anyone who can
+reach it run code on that computer.
+
 **Releasing** - pushing a tag that matches `version` in `pyproject.toml` makes the
 [release workflow](.github/workflows/release.yml) build the Windows, macOS and Linux zips (source,
 `uv.lock`, launcher and a standalone uv) and publish them on the Releases page:

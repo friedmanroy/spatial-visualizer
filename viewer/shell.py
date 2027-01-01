@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import panel as pn
 
 from . import cache, themes, windows
+from .code_console import CodeConsole
 from .collapsible import Collapsible
 from .dialog import Dialog
 from . import session_log
@@ -193,6 +194,9 @@ class _Frame:
             "de": Dialog("Differential expression", self.region_de_slot, main.group_de_card, width=520),
             "about": Dialog("About", about, width=380),
         })
+        self.console = CodeConsole(state, self._code_fields, lambda modal: setattr(self.dialogs["code"].box, "modal", modal))
+        self.dialogs["code"] = Dialog("Interactive code", self.console.layout, width=780, height=640,
+                                      on_open=self.console.shown)
         self.updates = UpdateDialog(state)
         self.dialogs["updates"] = self.updates.dialog
         if single_cell is not None:
@@ -467,7 +471,7 @@ class _Frame:
                               *(["Cell / hexagon filter…"] if sp and self.parts.hexes else [])],
             "Tools": [*(["Compute embedding (PCA / UMAP / t-SNE)…"] if sc else []),
                       "Leiden clustering…", *(["Align image…"] if "Align image" in d else [])],
-            "Analysis": ["Cell typing…", "Differential expression…"],
+            "Analysis": ["Cell typing…", "Differential expression…", None, "Interactive code…"],
             "Window": self._window_items(),
             "Help": ["Check for updates…", None, "About"],
         }
@@ -563,6 +567,8 @@ class _Frame:
             self.dialogs["Align image"].show()
         elif item == "Differential expression…":
             self.dialogs["de"].show()
+        elif item == "Interactive code…":
+            self.dialogs["code"].show()
         elif item == "Reset panel layout":
             with pn.io.hold():
                 self.shown = {name: True for name in self.shown}
@@ -581,6 +587,26 @@ class _Frame:
             self.dialogs["about"].show()
         elif item == "Check for updates…":
             await self.updates.check()
+
+    def _code_fields(self, changed: list[str], removed: list[str]):
+        """Offers the obs columns a cell of the interactive code console added or changed for
+        coloring, and drops those it deleted, in every view and dialog listing fields."""
+        ds = self.state.spatial
+        for col in removed:
+            ds.remove_field(col)
+        for col in changed:
+            ds.add_field(col)
+        controls = []
+        for owner in (self.parts, self.sc):
+            c = getattr(owner, "controls", None) if owner is not None else None
+            if c is not None and all(c is not other for other in controls):
+                controls.append(c)
+        with pn.io.hold():
+            for col in [*changed, *removed]:
+                for c in controls:
+                    c.refresh_field_options(col)
+                for listener in self.state.field_listeners:
+                    listener(ds, col)
 
     def _refresh_window_menu(self):
         self.menu_buttons["Window"].items = [(i, i) if i else None for i in self._window_items()]

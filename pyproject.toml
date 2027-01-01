@@ -26,6 +26,7 @@ dependencies = [
     "openpyxl==3.1.5",  # for importing marker databases from .xlsx (CellMarker 2.0)
     "rdata==1.1.0",  # for reading Seurat objects saved as .rds, without R
     "opencv-python-headless==5.1.0.95",  # SIFT features for automatic image alignment
+    "ipython==9.19.1",  # the Interactive code console (magics, rich display)
 ]
 
 [project.scripts]
