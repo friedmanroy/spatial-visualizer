@@ -299,6 +299,24 @@ class Dataset:
         if self.allowed_fields is not None:
             self.allowed_fields.add(colname)
 
+    def expression_changed(self):
+        """Forgets everything worked out from .X (genes' values, totals, rankings, gene set and
+        communication scores), after code changed its values (the interactive code console).
+        Where the raw counts the hexagons pool are .X itself, they follow .X."""
+        if self.counts is not None and not self.normalized_spots:
+            self.counts = self.adata.X
+        self._lognorm = None
+        self._gene_cache.clear()
+        self._count_cache.clear()
+        self._cell_totals = self._x_totals = None
+        self._variable_ranking = None
+        self._top_genes_cache.clear()
+        self._background_masks.clear()
+        self.pathway_score_cache.clear()
+        self.cellcomm_cache.clear()
+        self._gene_set_cache.clear()
+        self._pooled_cache = None
+
     def remove_field(self, colname: str):
         """Drops an obs column made inside the viewer (e.g. cell types of a clustering
         that was just recomputed), along with everything derived from it."""

@@ -194,7 +194,7 @@ class _Frame:
             "de": Dialog("Differential expression", self.region_de_slot, main.group_de_card, width=520),
             "about": Dialog("About", about, width=380),
         })
-        self.console = CodeConsole(state, self._code_fields, lambda modal: setattr(self.dialogs["code"].box, "modal", modal))
+        self.console = CodeConsole(state, self._code_changes, lambda modal: setattr(self.dialogs["code"].box, "modal", modal))
         self.dialogs["code"] = Dialog("Interactive code", self.console.layout, width=780, height=640,
                                       on_open=self.console.shown)
         self.updates = UpdateDialog(state)
@@ -588,25 +588,34 @@ class _Frame:
         elif item == "Check for updates…":
             await self.updates.check()
 
-    def _code_fields(self, changed: list[str], removed: list[str]):
-        """Offers the obs columns a cell of the interactive code console added or changed for
-        coloring, and drops those it deleted, in every view and dialog listing fields."""
+    def _code_changes(self, changes):
+        """Brings the viewer up to date with what a cell of the interactive code console changed
+        (console_engine.Changes): obs columns offered for coloring (or dropped), embeddings
+        offered in the Single cell view, genes redrawn from a changed .X."""
         ds = self.state.spatial
-        for col in removed:
+        for col in changes.obs_removed:
             ds.remove_field(col)
-        for col in changed:
+        for col in changes.fields:
             ds.add_field(col)
+        if changes.x_changed:
+            ds.expression_changed()
         controls = []
         for owner in (self.parts, self.sc):
             c = getattr(owner, "controls", None) if owner is not None else None
             if c is not None and all(c is not other for other in controls):
                 controls.append(c)
         with pn.io.hold():
-            for col in [*changed, *removed]:
+            for col in [*changes.fields, *changes.obs_removed]:
                 for c in controls:
                     c.refresh_field_options(col)
                 for listener in self.state.field_listeners:
                     listener(ds, col)
+            if self.sc is not None and (changes.obsm_added or changes.obsm_changed or changes.obsm_removed):
+                self.sc.select_embedding()
+            if changes.x_changed:
+                for c in controls:
+                    c.refresh_gene_suggestions()
+                    c._fire()  # recolor: genes' values are read afresh
 
     def _refresh_window_menu(self):
         self.menu_buttons["Window"].items = [(i, i) if i else None for i in self._window_items()]

@@ -79,8 +79,10 @@ When the console first opens, it also reads the file's `.layers` (only those; `r
 
 ## After each run: syncing changes back
 
-The console takes a cheap snapshot before each cell (shapes, column names and dtypes, key lists,
-object ids of columns; no data copies) and compares after.
+The console takes a cheap snapshot before each cell (references to the parts and columns, no data
+copies) and compares after. `.X`, layers and obsm entries are compared by a fingerprint (identity,
+shape, stored entries, and the sum and sum of squares of the values: one pass over the data), so
+in-place changes such as `sc.pp.log1p(adata)` are noticed too.
 
 | Change | What happens |
 |---|---|
@@ -89,9 +91,11 @@ object ids of columns; no data copies) and compares after.
 | Deleted `.obs` column | `Dataset.remove_field`; a page colored by it falls back to the default field |
 | New / changed `.obsm` entry (2-D, at most `_OBSM_MAX_COLS` columns) | offered as an embedding on the Single cell page |
 | New `.layers` entry (same shape as `.X`) | kept; offered where a layer can be chosen |
-| Changed `.X` / layer values, same shape | gene caches cleared (`_gene_cache`, `_count_cache`, `_lognorm`, top-genes cache), plots redrawn |
+| Changed `.X` values, same shape | `Dataset.expression_changed()` forgets what was worked out from `.X`; genes recolored |
+| Changed layer values | kept |
 | New / changed `.var` column, same genes | kept; `vis_genes` recreated next run |
-| Changed `.uns` | kept; `*_colors` entries of categorical fields re-read |
+| Changed `.uns` | kept; `*_colors` entries of categorical fields re-read (as scanpy, only for categorical columns) |
+| `obsm['spatial']` changed or deleted | put back, with a note (the viewer draws the cells there) |
 | **Shape of `.X`, `.var` or `.layers` changed, or a different number of cells** (e.g. `adata = adata[mask]`, new genes) | **refused**: an error in the cell's output, and `adata` goes back to its form before the cell |
 
 Going back after a refused change: the console rebinds `adata` to the object it held before the
@@ -126,7 +130,7 @@ console must not ship in any version served on a network address. Noted in the R
 ## Phases
 
 1. Console panel, IPython engine, output capture, region / `vis_cells` / `vis_genes` columns,
-   `.obs` sync, tooltip.
-2. Full sync table (obsm, X values, var, uns) and the shape check with fallback.
+   `.obs` sync, shape check with fallback, tooltip. (Done.)
+2. Full sync table (obsm, X values, var, uns). (Done.)
 3. Layers loading.
 4. Package installs.

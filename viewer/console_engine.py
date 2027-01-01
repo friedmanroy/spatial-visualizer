@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
+import scipy.sparse as sp
 
 #: prefix of the obs columns holding the drawn regions
 REGION_PREFIX = "reg_"
@@ -128,16 +129,86 @@ class Changes:
     obs_added: list[str] = field(default_factory=list)
     obs_changed: list[str] = field(default_factory=list)
     obs_removed: list[str] = field(default_factory=list)
+    #: .X's values (or .X itself) changed
+    x_changed: bool = False
+    layers_added: list[str] = field(default_factory=list)
+    layers_changed: list[str] = field(default_factory=list)
+    layers_removed: list[str] = field(default_factory=list)
+    obsm_added: list[str] = field(default_factory=list)
+    obsm_changed: list[str] = field(default_factory=list)
+    obsm_removed: list[str] = field(default_factory=list)
+    #: var columns added, changed or removed
+    var_changed: list[str] = field(default_factory=list)
+    #: obs columns whose uns['<column>_colors'] was added, changed or removed
+    colors_changed: list[str] = field(default_factory=list)
     #: why the cell's changes are refused ("" if they aren't)
     refused: str = ""
 
     @property
+    def fields(self) -> list[str]:
+        """obs columns to offer (again) for coloring: added, changed or recolored."""
+        out = [*self.obs_added, *self.obs_changed]
+        return out + [c for c in self.colors_changed if c not in out and c not in self.obs_removed]
+
+    @property
     def any(self) -> bool:
-        return bool(self.obs_added or self.obs_changed or self.obs_removed)
+        return any(bool(v) for k, v in self.__dict__.items() if k != "refused")
+
+    def describe(self) -> str:
+        """One line naming what changed, e.g. "obs: added a, b; .X changed"."""
+        parts = []
+        for part, lists in (("obs", ("obs_added", "obs_changed", "obs_removed")),
+                            ("layers", ("layers_added", "layers_changed", "layers_removed")),
+                            ("obsm", ("obsm_added", "obsm_changed", "obsm_removed"))):
+            said = []
+            for name in lists:
+                cols = getattr(self, name)
+                if cols:
+                    shown = ", ".join(cols[:4]) + (f" (+{len(cols) - 4})" if len(cols) > 4 else "")
+                    said.append(f"{name.split('_')[1]} {shown}")
+            if said:
+                parts.append(f"{part}: " + ", ".join(said))
+        if self.x_changed:
+            parts.append(".X changed")
+        if self.var_changed:
+            parts.append("var: " + ", ".join(self.var_changed[:4]) + (" …" if len(self.var_changed) > 4 else ""))
+        if self.colors_changed:
+            parts.append("colors of " + ", ".join(self.colors_changed[:4]))
+        return "; ".join(parts) + ("." if parts else "")
 
 
 def _shape(x) -> tuple | None:
     return None if x is None else tuple(getattr(x, "shape", ()))
+
+
+def fingerprint(x, with_id: bool = True):
+    """A cheap stand-in for a matrix's values: changes when it's replaced, its shape or stored
+    entries change, or (almost surely) when its values change in place. One pass over the
+    stored values; None for None. `with_id`: being replaced by an equal matrix counts too."""
+    if x is None:
+        return None
+    data = x.data if sp.issparse(x) else x
+    try:
+        arr = np.asarray(data)
+        total = float(np.nansum(arr, dtype=np.float64)) if arr.dtype.kind in "biuf" else None
+        squares = (float(np.nansum(np.square(arr, dtype=np.float64)))
+                   if arr.dtype.kind in "biuf" and arr.size <= 50_000_000 else None)
+    except Exception:
+        total = squares = None
+    nnz = getattr(x, "nnz", None)
+    return (id(x) if with_id else None, _shape(x), str(getattr(x, "dtype", "")), nnz, total, squares)
+
+
+def _colors(adata) -> dict:
+    """uns['<column>_colors'] of the obs columns, as lists of strings."""
+    out = {}
+    for key, value in adata.uns.items():
+        if isinstance(key, str) and key.endswith("_colors") and key[:-7] in adata.obs.columns:
+            try:
+                out[key[:-7]] = [str(v) for v in value]
+            except TypeError:
+                out[key[:-7]] = [repr(value)]
+    return out
 
 
 def _layer_shapes(adata) -> dict:
@@ -171,9 +242,17 @@ class Snapshot:
     """What `adata` looked like before a cell: references to its parts and obs columns (no
     copies; with pandas' copy-on-write, a column changed later is copied then, not now)."""
 
-    def __init__(self, adata, ignore=()):
+    def __init__(self, adata, ignore=(), ignore_var=(), protected_obsm=()):
         self.adata = adata
         self.ignore = set(ignore)  # obs columns left out of the comparison (the provided ones)
+        self.ignore_var = set(ignore_var)
+        # Copies of the obsm entries the viewer can't do without (its coordinates), to put back.
+        self.protected_obsm = {k: np.array(adata.obsm[k], copy=True) for k in protected_obsm if k in adata.obsm}
+        self.x_print = fingerprint(adata.X)
+        self.layer_prints = {k: fingerprint(adata.layers[k]) for k in adata.layers.keys() if k is not None}
+        self.obsm_prints = {str(k): fingerprint(np.asarray(v), with_id=False) for k, v in adata.obsm.items()}
+        self.var_columns = {str(c): adata.var[c] for c in adata.var.columns if str(c) not in self.ignore_var}
+        self.colors = _colors(adata)
         self.state = dict(adata.__dict__)  # its parts, to put back (restore)
         self.n_obs, self.n_vars = adata.n_obs, adata.n_vars
         self.X_shape = _shape(adata.X)
@@ -224,7 +303,33 @@ class Snapshot:
             elif not _same_values(self.obs_columns[name], adata.obs[col]):
                 out.obs_changed.append(name)
         out.obs_removed = [name for name in self.obs_columns if name not in after]
+        out.x_changed = fingerprint(adata.X) != self.x_print
+        layers = {k: fingerprint(adata.layers[k]) for k in adata.layers.keys() if k is not None}
+        out.layers_added = [k for k in layers if k not in self.layer_prints]
+        out.layers_changed = [k for k in layers if k in self.layer_prints and layers[k] != self.layer_prints[k]]
+        out.layers_removed = [k for k in self.layer_prints if k not in layers]
+        obsm = {str(k): fingerprint(np.asarray(v), with_id=False) for k, v in adata.obsm.items()}
+        out.obsm_added = [k for k in obsm if k not in self.obsm_prints]
+        out.obsm_changed = [k for k in obsm if k in self.obsm_prints and obsm[k] != self.obsm_prints[k]]
+        out.obsm_removed = [k for k in self.obsm_prints if k not in obsm]
+        var_after = {str(c): c for c in adata.var.columns if str(c) not in self.ignore_var}
+        out.var_changed = ([n for n, c in var_after.items()
+                            if n not in self.var_columns or not _same_values(self.var_columns[n], adata.var[c])]
+                           + [n for n in self.var_columns if n not in var_after])
+        colors = _colors(adata)
+        out.colors_changed = [c for c in set(colors) | set(self.colors) if colors.get(c) != self.colors.get(c)]
         return out
+
+    def put_back_obsm(self, adata, changes: Changes) -> list[str]:
+        """Puts the protected obsm entries the cell changed or deleted back; returns their keys."""
+        kept = []
+        for key, value in self.protected_obsm.items():
+            if key in changes.obsm_changed or key in changes.obsm_removed:
+                adata.obsm[key] = value
+                kept.append(key)
+        changes.obsm_changed = [k for k in changes.obsm_changed if k not in kept]
+        changes.obsm_removed = [k for k in changes.obsm_removed if k not in kept]
+        return kept
 
 
 # ------------------------------------------------------------------ running a cell
@@ -385,17 +490,19 @@ class Engine:
         return ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread),
                                                           ctypes.py_object(KeyboardInterrupt)) == 1
 
-    def run_on(self, adata, code: str, region_sets=(), visible_cells=None, hidden_genes=None, protected=()):
+    def run_on(self, adata, code: str, region_sets=(), visible_cells=None, hidden_genes=None, protected=(),
+               protected_obsm=()):
         """Runs `code` with `adata` bound as `adata` and the provided columns in it (see
         `provide`); returns (Result, Changes). A cell that changed the shape of the data is
         refused: `adata` is put back as it was and the refusal is in Changes.refused. A cell
         that bound `adata` to another AnnData of the same shape: the viewer's object takes its
         parts. Either way `adata` is the viewer's object again afterwards. `protected`: obs
         columns the viewer can't do without (the one splitting the samples): put back as they
-        were if the cell deleted or changed them."""
+        were if the cell deleted or changed them; `protected_obsm`: obsm entries likewise (the
+        coordinates)."""
         provided = provide(adata, region_sets, visible_cells, hidden_genes)
         self.provided = provided
-        snap = Snapshot(adata, ignore=provided.obs)
+        snap = Snapshot(adata, ignore=provided.obs, ignore_var=provided.var, protected_obsm=protected_obsm)
         self.namespace["adata"] = adata
         try:
             result = self.run(code)
@@ -418,6 +525,10 @@ class Engine:
         if kept:
             result.outputs.append(Output("error", f"Put back obs column(s) {', '.join(kept)}: the viewer splits "
                                                   "the samples by it. Copy it to a new column to change it."))
+        kept = snap.put_back_obsm(adata, changes)
+        if kept:
+            result.outputs.append(Output("error", f"Put back obsm {', '.join(kept)}: the viewer draws the cells "
+                                                  "at these coordinates. Copy them to a new key to change them."))
         if problem:
             result.ok = False
             result.outputs.append(Output("error", f"Not kept: {problem}. The viewer shows the same cells and "

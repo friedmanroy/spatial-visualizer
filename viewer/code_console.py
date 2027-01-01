@@ -4,7 +4,7 @@
 Each cell runs in a worker thread. Meanwhile the dialog is modal (its backdrop keeps the canvas
 from being used while the code may be changing `adata`) and Stop is offered. Afterwards the obs
 columns the cell added, changed or deleted are handed to `on_fields`, which offers them for
-coloring.
+coloring, and the rest of what it changed (.X, obsm...) to `on_changes`.
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import panel as pn
 from . import console_engine as engine_mod
 from . import session_log, themes
 from .color_controls import HINT_STYLE
+from .state import SPATIAL_KEYS
 
 #: figures are shown this wide (px)
 _FIGURE_WIDTH = 460
@@ -29,11 +30,11 @@ _TEXT_STYLE = ("margin:2px 0 0 0;padding:2px 8px;font-size:12px;white-space:pre-
 
 class CodeConsole:
     """`layout`: the panel; `shown()`: call when its dialog opens. `state`: the AppState;
-    `on_fields(added_or_changed, removed)`: offers obs columns a cell changed for coloring;
-    `set_modal(bool)`: makes the dialog modal while a cell runs."""
+    `on_changes(changes)`: brings the viewer up to date with what a cell changed
+    (console_engine.Changes); `set_modal(bool)`: makes the dialog modal while a cell runs."""
 
-    def __init__(self, state, on_fields, set_modal):
-        self.state, self.on_fields, self.set_modal = state, on_fields, set_modal
+    def __init__(self, state, on_changes, set_modal):
+        self.state, self.on_changes, self.set_modal = state, on_changes, set_modal
         self.engine = engine_mod.Engine()
         self.running = False
         self.editor = pn.widgets.CodeEditor(value="", language="python", sizing_mode="stretch_width", height=150,
@@ -104,7 +105,9 @@ class CodeConsole:
 
     def _info_text(self, ds) -> str:
         lines = ["Python run on the data the viewer shows, bound as adata. Variables stay from cell to "
-                 "cell. New or changed adata.obs columns can be colored by as soon as the cell ends."]
+                 "cell. What a cell changes shows as soon as it ends: new or changed adata.obs columns can "
+                 "be colored by, new embeddings in adata.obsm can be shown in the Single cell view, and "
+                 "genes are redrawn from a changed adata.X."]
         if ds.counts is not None and ds.normalized_spots:
             lines.append("adata.X holds the values the app log-normalized (normalize_total + log1p). "
                          "The raw counts are in raw_counts (cells x genes, same order as adata).")
@@ -122,7 +125,8 @@ class CodeConsole:
                      "background genes. Filtering never removes rows from adata. These columns are made "
                      "afresh before each cell; to keep an edited one, copy it to a new name.")
         lines.append("Changing the number of cells or genes, or the shape of .X or a layer, isn't kept: "
-                     "adata goes back to how it was before the cell.")
+                     "adata goes back to how it was before the cell. Nor are changes to the column "
+                     "splitting the samples or to obsm['spatial'] (copy them to a new name to change them).")
         return "\n\n".join(lines)
 
     # ---------------------------------------------------------------- running
@@ -149,7 +153,8 @@ class CodeConsole:
             hidden_genes = None
         try:
             result, changes = await asyncio.to_thread(self.engine.run_on, ds.adata, code, self._region_sets(ds),
-                                                      visible, hidden_genes, (ds.sample_col,) if ds.sample_col else ())
+                                                      visible, hidden_genes, (ds.sample_col,) if ds.sample_col else (),
+                                                      SPATIAL_KEYS)
         finally:
             self.running = False
             self.set_modal(False)
@@ -158,23 +163,13 @@ class CodeConsole:
             self._show_cell(code, result)
             self.status.object = "" if result.ok else ("Stopped." if result.interrupted else "Finished with an error.")
             if changes.any:
-                self.on_fields(changes.obs_added + changes.obs_changed, changes.obs_removed)
-                self.status.object += " " + self._describe(changes)
+                self.on_changes(changes)
+                self.status.object += " " + html.escape(changes.describe())
             self._refresh_names()
 
     def _on_stop(self, event=None):
         if self.running and self.engine.interrupt():
             self.status.object = "Stopping…"
-
-    @staticmethod
-    def _describe(changes) -> str:
-        parts = []
-        for label, cols in (("added", changes.obs_added), ("changed", changes.obs_changed),
-                            ("removed", changes.obs_removed)):
-            if cols:
-                shown = ", ".join(cols[:4]) + (f" (+{len(cols) - 4})" if len(cols) > 4 else "")
-                parts.append(f"{label} {shown}")
-        return html.escape("obs: " + "; ".join(parts) + ".")
 
     def _show_cell(self, code: str, result):
         items = [pn.pane.HTML(f"<pre style='{_CODE_STYLE}'>{html.escape(code.rstrip())}</pre>",
