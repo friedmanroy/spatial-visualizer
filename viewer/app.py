@@ -7,7 +7,7 @@ import weakref
 import panel as pn
 
 from . import session_log, shortcuts
-from . import alignment, cache, canvas_tools, dialog, layer_list, themes
+from . import alignment, cache, canvas_tools, cell_keys, dialog, layer_list, themes
 from .alignment_page import build_alignment_page
 from .busy_overlay import BusyOverlay
 from .de_dialog import DEDialog
@@ -112,5 +112,5 @@ def build() -> pn.viewable.Viewable:
         _error_handlers[pn.state.curdoc] = show_error
     pn.config.exception_handler = _dispatch_error
 
-    return pn.Column(root, dialog.preload(), layer_list.preload(), shortcuts.preload(), state.de_dialog.layout, state.html_export.layout, state.settings_dialog.layout,
+    return pn.Column(root, dialog.preload(), layer_list.preload(), cell_keys.preload(), shortcuts.preload(), state.de_dialog.layout, state.html_export.layout, state.settings_dialog.layout,
                      state.busy.layout, error_overlay, sizing_mode="stretch_both")

@@ -127,6 +127,24 @@ unzip a newer version yourself instead, copy `cache/` into the new folder.
 - **Align image** tab: move a sample's cells onto its tissue image, by hand, with landmarks,
   or automatically.
 
+**Interactive code** (**Analysis -> Interactive code...**)
+- A notebook of Python cells on the data on screen, always called `adata`: read and change its
+  `.obs`, `.var`, `.obsm`, `.uns` and `.layers` (the file's layers are read the first time the
+  console opens). Shift+Enter runs a cell and moves to the next, Ctrl/Cmd+Enter runs it and stays;
+  **Run all** runs every cell. Magics (`%timeit`...), `display()`, tables and matplotlib figures
+  work as in Jupyter, and `!command` output shows in the cell.
+- What a cell changes shows right away: new `.obs` columns can be colored by, new embeddings in
+  `.obsm` appear in the Single cell view, genes are redrawn from a changed `.X`.
+- Each drawn region is a True/False column `adata.obs['reg_<name>']` (spaces become `_`, other
+  special characters are dropped). `adata.obs['vis_cells']` and `adata.var['vis_genes']` mark the
+  cells and genes the viewer shows: filtering never removes rows from `adata`.
+- Changing the number of cells or genes, or the shape of `.X` or a layer, isn't kept: `adata` goes
+  back to how it was before the cell.
+- `%pip install <package>` (or `!pip install`, or the **Install** field) installs packages for the
+  console into `cache/user-packages`, limited to the versions of the packages the app runs on, so
+  an install can't break the app. App updates keep them.
+- The code runs with your user's full rights, like any script you run yourself.
+
 **Large data**
 - Samples over a million spots are pooled into hexagons for analysis and drawing; zoom in to
   see single cells. Samples over 30 million spots can be pooled while the file is read, so they
@@ -202,7 +220,7 @@ from there). `uv.lock` pins everything they pull in; the launchers install exact
 (`uv run --frozen`), so after changing dependencies run `uv lock` and commit `uv.lock`.
 
 **Served locally only** - the app is meant to run on the user's own computer: `cli.py` binds the
-server to `localhost`, and it must stay that way. The planned interactive code console
+server to `localhost`, and it must stay that way. The interactive code console
 ([plans/interactive-code.md](plans/interactive-code.md)) runs whatever Python is typed into it
 with the user's full rights, so serving the app on a network address would let anyone who can
 reach it run code on that computer.
@@ -238,6 +256,8 @@ viewer/
   clustering.py, hexbin.py, prepool.py, cell_cycle.py   analysis
   xenium*.py, seurat.py, ome_tiff.py, tissue_image.py   file formats and images
   h5ad_export.py, figure_*.py        saving
+  code_console.py, console_engine.py, cell_keys.py   Interactive code console
+  layers.py, user_packages.py         its layers and installed packages
   file_picker.py        native file dialogs (osascript / zenity / kdialog / Tk)
   cache.py              per-file choices saved to cache/
 ```

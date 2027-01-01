@@ -10,9 +10,14 @@ console runs in that process on that object. Nothing is copied and no separate k
 
 ## What the user sees
 
-- **Analysis -> Interactive code…** opens a panel with a code editor (`pn.widgets.CodeEditor`,
-  Python mode), a **Run** button, and the past cells with their output below it. (Shift+Enter to
-  run: not yet; the editor widget has no key hook.)
+- **Analysis -> Interactive code…** opens a notebook of cells, as in Jupyter: each has its own
+  editor (`pn.widgets.CodeEditor`), [n] label, run and delete buttons and output, and can be run
+  again. Shift+Enter runs a cell and moves to the next (a new one after the last), Ctrl/Cmd+Enter
+  runs it and stays (`cell_keys.py`: the editor has no key hook, so one window listener catches
+  the keys and finds the cell by its CSS class). **Run all** runs every cell, stopping at an error;
+  runs asked for while one is going wait their turn; **Stop** also drops those waiting.
+- `!command` runs in the system shell with its output in the cell; `!pip ...` (and
+  `!python -m pip`, `!uv pip`) installs as `%pip` does.
 - Variables persist from cell to cell, as in a notebook.
 - Output: printed text and errors, DataFrames as HTML tables, matplotlib figures as images
   (Agg backend; figures left open after a cell are captured and closed).

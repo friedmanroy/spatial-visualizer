@@ -1,7 +1,9 @@
 """Analysis -> Interactive code: a notebook-like Python console on the data the viewer shows
-(plans/interactive-code.md, phase 1). The running is done by console_engine; this is the panel.
+(plans/interactive-code.md). The running is done by console_engine; this is the panel.
 
-Each cell runs in a worker thread. Meanwhile the dialog is modal (its backdrop keeps the canvas
+A notebook of cells, as in Jupyter: each has its own editor and output and can be run again;
+Shift+Enter runs a cell and moves to the next (cell_keys), Ctrl/Cmd+Enter runs it and stays. Runs
+asked for while one is going wait their turn. Each cell runs in a worker thread. Meanwhile the dialog is modal (its backdrop keeps the canvas
 from being used while the code may be changing `adata`) and Stop is offered. Afterwards the obs
 columns the cell added, changed or deleted are handed to `on_fields`, which offers them for
 coloring, and the rest of what it changed (.X, obsm...) to `on_changes`.
@@ -17,14 +19,17 @@ from . import console_engine as engine_mod
 from . import session_log, themes
 from .version import print_exception
 from .color_controls import HINT_STYLE
+from .cell_keys import CELL_CLASS, CellKeys
 from .state import SPATIAL_KEYS
 
 #: figures are shown this wide (px)
 _FIGURE_WIDTH = 460
-#: cells kept in the panel (the oldest go first; their variables stay)
-_MAX_CELLS = 50
-_CODE_STYLE = ("margin:0;padding:6px 8px;border-radius:4px;background:var(--sv-surface);font-size:12px;"
-               "white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Menlo,Consolas,monospace")
+#: a cell's editor grows with its code, from this many lines to at most this many (then scrolls)
+_MIN_LINES, _MAX_LINES = 3, 30
+#: px per line of the editor, and for its padding
+_LINE_PX, _PAD_PX = 17, 10
+_LABEL_STYLE = {"font-size": "12px", "color": "var(--sv-text-muted)",
+                "font-family": "ui-monospace,Menlo,Consolas,monospace", "text-align": "right"}
 _TEXT_STYLE = ("margin:2px 0 0 0;padding:2px 8px;font-size:12px;white-space:pre-wrap;word-break:break-word;"
                "font-family:ui-monospace,Menlo,Consolas,monospace;max-height:420px;overflow:auto")
 
@@ -37,40 +42,47 @@ class CodeConsole:
     def __init__(self, state, on_changes, set_modal):
         self.state, self.on_changes, self.set_modal = state, on_changes, set_modal
         self.engine = engine_mod.Engine()
-        self.running = False
-        self.editor = pn.widgets.CodeEditor(value="", language="python", sizing_mode="stretch_width", height=150,
-                                            theme="tomorrow_night" if themes.current().dark else "chrome",
-                                            soft_tabs=True, print_margin=False, margin=(4, 5))
-        self.run_btn = pn.widgets.Button(name="Run", button_type="primary", width=80,
-                                         description="Runs the code above on adata")
+        self.run_all_btn = pn.widgets.Button(name="Run all", button_type="primary", width=80,
+                                             description="Runs every cell, top to bottom (stops at an error)")
         self.stop_btn = pn.widgets.Button(name="Stop", width=70, disabled=True,
                                           description="Stops the running code (when it next runs Python, "
-                                                      "not in the middle of a long numpy / scanpy step)")
-        self.clear_btn = pn.widgets.Button(name="Clear output", button_type="light", width=110,
-                                           description="Removes the cells shown below; variables are kept")
-        self.package = pn.widgets.TextInput(placeholder="Package(s) to install, e.g. squidpy", width=230,
+                                                      "not in the middle of a long numpy / scanpy step) and the "
+                                                      "cells waiting to run")
+        self.add_btn = pn.widgets.Button(name="+ Cell", button_type="light", width=70,
+                                         description="Adds an empty cell at the end")
+        self.clear_btn = pn.widgets.Button(name="Clear outputs", button_type="light", width=110,
+                                           description="Clears every cell's output; variables are kept")
+        self.package = pn.widgets.TextInput(placeholder="Package(s) to install, e.g. squidpy", width=220,
                                             margin=(5, 2, 5, 12))
         self.install_btn = pn.widgets.Button(name="Install", width=70,
                                              description="Installs the package(s) for use in this console "
-                                                         "(as %pip install ... in a cell)")
+                                                         "(as %pip install ... in a new cell)")
         self.package_info = pn.widgets.TooltipIcon(
             value="Packages are installed with uv into the app's cache folder (cache/user-packages), so app "
                   "updates keep them. They're limited to the versions of the packages the app runs on: one "
-                  "needing other versions isn't installed. In a cell: %pip install <package>, "
-                  "%pip uninstall <package>, %pip list.", margin=(8, 0, 0, 0))
+                  "needing other versions isn't installed. In a cell: %pip install <package> (or !pip "
+                  "install <package>), %pip uninstall <package>, %pip list.", margin=(8, 0, 0, 0))
         self.status = pn.pane.HTML("", margin=(10, 6, 0, 6), styles=HINT_STYLE)
         self.info = pn.widgets.TooltipIcon(value=" ", margin=(8, 0, 0, 0))
-        self.names = pn.pane.HTML("", sizing_mode="stretch_width", margin=(2, 6), styles=HINT_STYLE)
-        self.cells = pn.Column(sizing_mode="stretch_both", scroll=True, margin=(4, 5), min_height=120,
-                               auto_scroll_limit=100000)
-        self.run_btn.on_click(self._on_run)
+        self.names = pn.pane.HTML("", sizing_mode="stretch_width", margin=(10, 6, 0, 6), styles=HINT_STYLE)
+        self.cell_column = pn.Column(sizing_mode="stretch_both", scroll=True, margin=(4, 5), min_height=120)
+        self.cells: list[_Cell] = []
+        self._next_id = 1
+        self.count = 0  # cells run so far (the [n] labels)
+        self._queue: list[tuple] = []  # (cell, code, advance) waiting to run
+        self.keys = CellKeys(on_run=self._on_key)
+        self.run_all_btn.on_click(self._on_run_all)
         self.install_btn.on_click(self._on_install)
         self.stop_btn.on_click(self._on_stop)
-        self.clear_btn.on_click(lambda e: self.cells.clear())
+        self.add_btn.on_click(lambda e: self.keys.focus(self.add_cell().id))
+        self.clear_btn.on_click(self._on_clear)
         self.layout = pn.Column(
-            pn.Row(self.run_btn, self.stop_btn, self.clear_btn, self.package, self.install_btn, self.package_info,
-                   self.status, pn.Spacer(sizing_mode="stretch_width"), self.info, margin=0),
-            self.names, self.editor, self.cells, sizing_mode="stretch_both", margin=0)
+            pn.Row(self.run_all_btn, self.stop_btn, self.add_btn, self.clear_btn, self.status,
+                   pn.Spacer(sizing_mode="stretch_width"), self.info, margin=0),
+            pn.Row(self.names, self.package, self.install_btn, self.package_info, margin=0,
+                   sizing_mode="stretch_width"),
+            self.cell_column, self.keys, sizing_mode="stretch_both", margin=0)
+        self.add_cell()
         self._listening = None
         self.layers_note = ""  # what reading the file's layers gave (for the (?) text)
 
@@ -182,23 +194,92 @@ class CodeConsole:
                      "splitting the samples or to obsm['spatial'] (copy them to a new name to change them).")
         return "\n\n".join(lines)
 
+    # ---------------------------------------------------------------- cells
+    def add_cell(self, code: str = "", after: "_Cell | None" = None) -> "_Cell":
+        """A new cell, at the end or right after `after`."""
+        cell = _Cell(self, self._next_id, code)
+        self._next_id += 1
+        at = self.cells.index(after) + 1 if after in self.cells else len(self.cells)
+        self.cells.insert(at, cell)
+        self.cell_column.insert(at, cell.layout)
+        return cell
+
+    def delete_cell(self, cell: "_Cell"):
+        if cell not in self.cells or any(q[0] is cell for q in self._queue):
+            return
+        i = self.cells.index(cell)
+        self.cells.pop(i)
+        self.cell_column.pop(i)
+        if not self.cells:
+            self.add_cell()
+
+    def _on_clear(self, event=None):
+        with pn.io.hold():
+            for cell in self.cells:
+                cell.output.clear()
+                if cell is not self._running_cell:
+                    cell.label.object = "[ ]"
+
     # ---------------------------------------------------------------- running
-    async def _on_run(self, event=None):
-        await self._run_code(self.editor.value or "")
+    _running_cell = None
+
+    def _on_key(self, cell_id: str, code: str, advance: bool):
+        cell = next((c for c in self.cells if str(c.id) == cell_id), None)
+        if cell is not None:
+            cell.set_code(code)  # (the editor's text as typed, not yet sent over)
+            self.request(cell, advance=advance)
+
+    async def _on_run_all(self, event=None):
+        for cell in list(self.cells):
+            self.request(cell, stop_on_error=True)
 
     async def _on_install(self, event=None):
         names = (self.package.value or "").strip()
-        if names and not self.running:
+        if names:
             self.package.value = ""
-            await self._run_code(f"%pip install {names}")
+            last = self.cells[-1]
+            cell = last if not last.code().strip() else self.add_cell()
+            cell.set_code(f"%pip install {names}")
+            self.request(cell)
 
-    async def _run_code(self, code: str):
-        ds = self._dataset()
-        if self.running or not code.strip() or ds is None:
+    def request(self, cell: "_Cell", advance: bool = False, stop_on_error: bool = False):
+        """Runs the cell (after those already waiting). `advance`: then the cursor moves to the next
+        cell, a new one after the last."""
+        if advance:
+            i = self.cells.index(cell)
+            nxt = self.cells[i + 1] if i + 1 < len(self.cells) else self.add_cell()
+            self.keys.focus(nxt.id)
+        if not cell.code().strip():
             return
+        self._queue.append((cell, stop_on_error))
+        cell.label.object = "[*]"
+        if self._running_cell is None:
+            pn.state.execute(self._work)
+
+    async def _work(self):
+        """Runs the waiting cells one after another."""
+        try:
+            while self._queue and self._running_cell is None:
+                cell, stop_on_error = self._queue.pop(0)
+                if cell not in self.cells:
+                    continue
+                ok = await self._run_cell(cell)
+                if not ok and stop_on_error:
+                    for waiting, _ in self._queue:
+                        waiting.label.object = "[ ]"
+                    self._queue.clear()
+        finally:
+            if self._running_cell is None:
+                self.set_modal(False)
+                self.stop_btn.disabled = True
+
+    async def _run_cell(self, cell: "_Cell") -> bool:
+        ds = self._dataset()
+        code = cell.code()
+        if ds is None:
+            return False
         session_log.action("interactive code: run cell\n" + code)
-        self.running = True
-        self.run_btn.disabled = self.install_btn.disabled = True
+        self._running_cell = cell
         self.stop_btn.disabled = False
         self.status.object = "Running…"
         self.set_modal(True)
@@ -218,25 +299,75 @@ class CodeConsole:
                                                       visible, hidden_genes, (ds.sample_col,) if ds.sample_col else (),
                                                       SPATIAL_KEYS)
         finally:
-            self.running = False
-            self.set_modal(False)
-            self.run_btn.disabled = self.install_btn.disabled = False
-            self.stop_btn.disabled = True
+            self._running_cell = None
+        self.count += 1
         with pn.io.hold():
-            self._show_cell(code, result)
+            cell.label.object = f"[{self.count}]"
+            cell.show(result)
             self.status.object = "" if result.ok else ("Stopped." if result.interrupted else "Finished with an error.")
             if changes.any:
                 self.on_changes(changes)
                 self.status.object += " " + html.escape(changes.describe())
             self._refresh_names()
+        return result.ok
 
     def _on_stop(self, event=None):
-        if self.running and self.engine.interrupt():
+        for waiting, _ in self._queue:
+            waiting.label.object = "[ ]"
+        self._queue.clear()
+        if self._running_cell is not None and self.engine.interrupt():
             self.status.object = "Stopping…"
 
-    def _show_cell(self, code: str, result):
-        items = [pn.pane.HTML(f"<pre style='{_CODE_STYLE}'>{html.escape(code.rstrip())}</pre>",
-                              sizing_mode="stretch_width", margin=(6, 0, 0, 0))]
+
+class _Cell:
+    """One cell of the notebook: its editor, [n] label, run / delete buttons and output."""
+
+    def __init__(self, console: CodeConsole, cell_id: int, code: str = ""):
+        self.console, self.id = console, cell_id
+        self.editor = pn.widgets.CodeEditor(value=code, language="python", sizing_mode="stretch_width",
+                                            height=self._height(code),
+                                            theme="tomorrow_night" if themes.current().dark else "chrome",
+                                            soft_tabs=True, print_margin=False, margin=(2, 2))
+        self._typed = code  # the text as last typed or set (the editor sends value_input as it's typed)
+        self.label = pn.pane.HTML("[ ]", width=34, margin=(8, 0, 0, 0), styles=_LABEL_STYLE)
+        self.run_btn = pn.widgets.Button(name="▶", width=32, margin=(2, 2), button_type="light",
+                                         description="Runs this cell (Shift+Enter: and moves to the next; "
+                                                     "Ctrl/Cmd+Enter: and stays)")
+        self.del_btn = pn.widgets.Button(name="✕", width=32, margin=(2, 2), button_type="light",
+                                         description="Deletes this cell (the variables it made stay)")
+        self.output = pn.Column(sizing_mode="stretch_width", margin=(0, 0, 0, 38))
+        self.run_btn.on_click(lambda e: console.request(self))
+        self.del_btn.on_click(lambda e: console.delete_cell(self))
+        self.editor.param.watch(self._on_typed, "value_input")
+        self.editor.param.watch(self._on_typed, "value")
+        self.layout = pn.Column(
+            pn.Row(self.label, self.editor, pn.Column(self.run_btn, self.del_btn, margin=0), margin=0),
+            self.output, sizing_mode="stretch_width", margin=(4, 0), css_classes=[f"{CELL_CLASS}{cell_id}"])
+
+    @staticmethod
+    def _height(code: str) -> int:
+        lines = min(max((code or "").count("\n") + 1, _MIN_LINES), _MAX_LINES)
+        return lines * _LINE_PX + _PAD_PX
+
+    def _on_typed(self, event):
+        if event.new is None:
+            return
+        self._typed = event.new
+        height = self._height(event.new)
+        if height != self.editor.height:
+            self.editor.height = height
+
+    def code(self) -> str:
+        return self._typed or ""
+
+    def set_code(self, code: str):
+        self._typed = code
+        if self.editor.value != code:
+            self.editor.value = code
+
+    def show(self, result):
+        """Shows a run's output (in place of the last one's)."""
+        items = []
         for out in result.outputs:
             if out.kind == "png":
                 items.append(pn.pane.PNG(out.data, width=_FIGURE_WIDTH, margin=(2, 8)))
@@ -247,6 +378,4 @@ class CodeConsole:
                 color = "color:var(--sv-danger, #c0392b);" if out.kind == "error" else ""
                 items.append(pn.pane.HTML(f"<pre style='{_TEXT_STYLE}{color}'>{html.escape(str(out.data))}</pre>",
                                           sizing_mode="stretch_width", margin=0))
-        self.cells.append(pn.Column(*items, sizing_mode="stretch_width", margin=0))
-        while len(self.cells) > _MAX_CELLS:
-            self.cells.pop(0)
+        self.output[:] = items

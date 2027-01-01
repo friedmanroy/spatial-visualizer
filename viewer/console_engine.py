@@ -440,6 +440,21 @@ def _make_shell(engine: "Engine"):
         user_packages.pip(shlex.split(line, posix=os.name != "nt"))
 
     shell.register_magic_function(pip_magic, "line", "pip")
+
+    def system(command: str):
+        """!command: output in the cell (not the server's terminal); !pip installs as %pip does."""
+        from . import user_packages
+        shell.user_ns["_exit_code"] = user_packages.shell_command(shell.var_expand(command, depth=1))
+
+    def getoutput(command: str, split: bool = True, depth: int = 0):
+        """x = !command, !!command: the command's output lines."""
+        from IPython.utils.text import SList
+        from . import user_packages
+        lines = user_packages.shell_output(shell.var_expand(command, depth=depth + 1))
+        return SList(lines) if split else "\n".join(lines)
+
+    shell.system = system
+    shell.getoutput = getoutput
     return shell
 
 

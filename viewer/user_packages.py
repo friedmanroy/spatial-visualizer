@@ -119,12 +119,25 @@ def _user_top_levels() -> dict[str, set[str]]:
     return out
 
 
-def _stream(cmd: list[str], out) -> int:
-    """Runs `cmd`, passing each line it writes to `out`; its exit code. Stopped (KeyboardInterrupt
-    in this thread): the process is ended too."""
+#: a shell command that is pip ("pip install x", "pip3 ...", "python -m pip ...", "uv pip ...")
+_PIP_COMMAND = re.compile(r"^\s*(?:(?:python3?|py)(?:\.exe)?\s+-m\s+)?(?:pip3?|uv\s+pip)(?:\.exe)?(?:\s+(.*))?$",
+                          re.DOTALL)
+
+
+def pip_args(command: str) -> list[str] | None:
+    """The arguments of a shell command that runs pip (see _PIP_COMMAND), else None."""
+    import shlex
+    m = _PIP_COMMAND.match(command)
+    return None if m is None else shlex.split(m.group(1) or "", posix=os.name != "nt")
+
+
+def _stream(cmd, out, shell: bool = False) -> int:
+    """Runs `cmd` (a list; with `shell`, a command line for the system shell), passing each line
+    it writes to `out`; its exit code. Stopped (KeyboardInterrupt in this thread): the process is
+    ended too."""
     env = {**os.environ, "NO_COLOR": "1", "UV_NO_PROGRESS": "1"}
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
-                            encoding="utf-8", errors="replace")
+                            encoding="utf-8", errors="replace", shell=shell)
     try:
         for line in proc.stdout:
             out(line.rstrip("\n"))
@@ -133,6 +146,22 @@ def _stream(cmd: list[str], out) -> int:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+def shell_command(command: str, out=print) -> int:
+    """`!command` in the console: pip commands install with uv as %pip does; anything else runs in
+    the system shell, its output shown in the cell. Its exit code."""
+    args = pip_args(command)
+    if args is not None:
+        return 0 if pip(args, out) else 1
+    return _stream(command, out, shell=True)
+
+
+def shell_output(command: str) -> list[str]:
+    """`x = !command` / `!!command`: the lines the command writes (pip commands as in shell_command)."""
+    lines = []
+    shell_command(command, lines.append)
+    return lines
 
 
 USAGE = ("Usage: %pip install <package> [<package> ...] | %pip uninstall <package> ... | %pip list. "
@@ -156,7 +185,11 @@ def pip(args: list[str], out=print) -> bool:
         if not os.path.isdir(USER_DIR):
             out("No packages installed from the console yet.")
             return True
-        return _stream([uv, "pip", "list", "--target", USER_DIR], out) == 0
+        lines = []
+        code = _stream([uv, "pip", "list", "--target", USER_DIR], lines.append)
+        for line in lines or ["No packages installed from the console yet."]:
+            out(line)
+        return code == 0
     if command == "uninstall":
         rest = [a for a in rest if a not in ("-y", "--yes")]
         if not rest:
