@@ -742,9 +742,9 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
 
     # Data read from a Xenium output folder: its morphology image, segmentation outlines and
     # transcripts, drawn for the view (before the regions, so their outlines stay on top).
-    xenium_run = xenium.run_for(dataset)
-    xen = None if xenium_run is None else xenium_layers.XeniumLayers(
-        fig, dataset, xenium_run, get_sample=lambda: sample_select.value, get_box=view_box,
+    xenium_runs = xenium.runs_for(dataset)
+    xen = None if not xenium_runs else xenium_layers.XeniumLayers(
+        fig, dataset, xenium_runs, get_sample=lambda: sample_select.value, get_box=view_box,
         view_budget=lambda: view_max.value,
         channel_genes=lambda: ([(label, w["gene"].value.strip()) for label, w in controls.channel_widgets.items()]
                                if controls.in_gene_view() else []),

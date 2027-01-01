@@ -143,27 +143,60 @@ def _add_xenium_analysis(adata, folder: str):
 # -- the folder's other contents, for the Spatial tab --------------------------------------
 
 
-def run_for(dataset) -> XeniumRun | None:
-    """The XeniumRun of a dataset read from a Xenium folder that's still there, else None."""
-    info = dataset.adata.uns.get("xenium")
-    if not isinstance(info, dict) or not info.get("path"):
-        return None
-    folder = str(info["path"])
-    if not os.path.isfile(os.path.join(folder, EXPERIMENT_FILE)):
-        return None
-    run = getattr(dataset, "_xenium_run", None)
-    if run is None or run.folder != folder:
-        run = XeniumRun(folder, float(info.get("pixel_size", 0.2125)))
-        dataset._xenium_run = run
-    return run
+def _run_infos(dataset) -> list[dict]:
+    """The Xenium runs a dataset's cells came from: uns['xenium_runs'] ({n: info with the run's
+    'samples' and the 'prefix' put before its cell ids}) when several files were put together,
+    else the one in uns['xenium'] (all samples, no prefix)."""
+    uns = dataset.adata.uns
+    runs = uns.get("xenium_runs")
+    if isinstance(runs, dict) and runs:
+        return [dict(v) for v in runs.values() if isinstance(v, dict) and v.get("path")]
+    info = uns.get("xenium")
+    if isinstance(info, dict) and info.get("path"):
+        return [{**info, "samples": None, "prefix": ""}]
+    return []
+
+
+def runs_for(dataset) -> list[XeniumRun]:
+    """The XeniumRuns of a dataset read from Xenium folders that are still there."""
+    cache = getattr(dataset, "_xenium_runs", None)
+    if cache is None:
+        cache = dataset._xenium_runs = {}
+    out = []
+    for info in _run_infos(dataset):
+        folder = str(info["path"])
+        if not os.path.isfile(os.path.join(folder, EXPERIMENT_FILE)):
+            continue
+        samples = info.get("samples")
+        samples = None if samples is None else [str(s) for s in samples]
+        prefix = str(info.get("prefix") or "")
+        key = (folder, None if samples is None else tuple(samples), prefix)
+        run = cache.get(key)
+        if run is None:
+            run = cache[key] = XeniumRun(folder, float(info.get("pixel_size", 0.2125)), samples, prefix)
+        out.append(run)
+    return out
+
+
+def run_for(dataset, sample: str | None = None) -> XeniumRun | None:
+    """The XeniumRun `sample`'s cells came from (the first run if `sample` is None), else None."""
+    runs = runs_for(dataset)
+    if sample is None:
+        return runs[0] if runs else None
+    for run in runs:
+        if run.samples is None or sample in run.samples:
+            return run
+    return None
 
 
 class XeniumRun:
     """A Xenium output folder's outlines, transcripts and images, each read when first needed."""
 
-    def __init__(self, folder: str, pixel_size: float):
+    def __init__(self, folder: str, pixel_size: float, samples: list[str] | None = None, prefix: str = ""):
         self.folder = folder
         self.pixel_size = pixel_size
+        self.samples = samples  # the dataset's samples made of this run's cells (None: all of them)
+        self.prefix = prefix  # put before this run's cell ids in the dataset's cell names
         self._lock = threading.Lock()
         self._outlines: dict[str, Outlines | None] = {}
         self._transcripts: TranscriptIndex | None | bool = False
@@ -208,16 +241,19 @@ class Outlines:
         import pyarrow.compute as pc
         import pyarrow.parquet as pq
 
-        table = pq.read_table(path, columns=["cell_id", "vertex_x", "vertex_y", "label_id"])
+        # label_id (several polygons per cell) is only in some Xenium outputs
+        has_label = "label_id" in pq.read_schema(path).names
+        columns = ["cell_id", "vertex_x", "vertex_y"] + (["label_id"] if has_label else [])
+        table = pq.read_table(path, columns=columns)
         ids = pc.dictionary_encode(table["cell_id"].combine_chunks())
         id_codes = ids.indices.to_numpy(zero_copy_only=False)
-        labels = table["label_id"].to_numpy()
+        labels = table["label_id"].to_numpy() if has_label else np.zeros(table.num_rows, np.int8)
         x = table["vertex_x"].to_numpy().astype(np.float32)
         y = table["vertex_y"].to_numpy().astype(np.float32)
         change = np.flatnonzero((id_codes[1:] != id_codes[:-1]) | (labels[1:] != labels[:-1])) + 1
         starts = np.concatenate([[0], change, [len(x)]]).astype(np.int64)
         names = pd.Index(ids.dictionary.to_pylist()).astype(str)
-        row_of_name = pd.Index(np.asarray(obs_names).astype(str)).get_indexer(names)
+        row_of_name = pd.Index(np.asarray(obs_names).astype(str)).get_indexer(names)  # (-1: not found)
         rows = row_of_name[id_codes[starts[:-1]]]
         order = np.argsort(rows, kind="stable")
         sorted_rows = rows[order]

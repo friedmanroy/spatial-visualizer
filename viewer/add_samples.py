@@ -100,7 +100,8 @@ def combine(loaded: Dataset, new: ad.AnnData, path: str, report=_no_report,
         X_new = tmp.X
 
     report("Putting the samples together")
-    obs_new = pd.DataFrame(index=_unique_index(new.obs_names, old.obs_names, stem))
+    new_index = _unique_index(new.obs_names, old.obs_names, stem)
+    obs_new = pd.DataFrame(index=new_index)
     for c in old.obs.columns:
         if c in new.obs.columns and c != col:
             obs_new[c] = new.obs[c].to_numpy()
@@ -127,7 +128,12 @@ def combine(loaded: Dataset, new: ad.AnnData, path: str, report=_no_report,
         obsm["spatial_original"] = np.vstack([np.asarray(old.obsm["spatial_original"], dtype=float), xy_new])
     X = stack(_widened(old.X, n_extra), X_new.astype(old.X.dtype, copy=False))
     var = _union_var([old.var, new.var], genes) if n_extra else old.var.copy()
-    combined = ad.AnnData(X=X, obs=obs, var=var, uns=old.uns, obsm=obsm)
+    runs = list(old.uns["xenium_runs"].values()) if isinstance(old.uns.get("xenium_runs"), dict) else []
+    if not runs and (entry := _xenium_run_entry(old, old_labels, "")) is not None:
+        runs = [entry]
+    if (entry := _xenium_run_entry(new, labels, f"{stem}:" if not new_index.equals(pd.Index(new.obs_names.astype(str))) else "")) is not None:
+        runs.append(entry)
+    combined = ad.AnnData(X=X, obs=obs, var=var, uns=_with_xenium_runs(old.uns, runs), obsm=obsm)
 
     ds = Dataset(combined, name=loaded.name)
     for attr in ("color_cache", "normalized_spots", "hex_filter", "analysis_width", "gene_filter",
@@ -155,7 +161,7 @@ def concat_files(parts: list[tuple[str, ad.AnnData]], within: str | None = None,
     genes = union_genes([a.var_names for _, a in parts])
     col = _free_name(set().union(*(set(map(str, a.obs.columns)) for _, a in parts)), SAMPLE_COLUMN)
 
-    labels, Xs, obs_frames, taken = [], [], [], set()
+    labels, Xs, obs_frames, taken, runs = [], [], [], set(), []
     for i, (name, a) in enumerate(parts):
         report(f"Lining up the genes of {name} ({i + 1} of {len(parts)}): {a.n_vars:,} of {len(genes):,}")
         if within and within in a.obs and a.obs[within].nunique() > 1:
@@ -168,6 +174,9 @@ def concat_files(parts: list[tuple[str, ad.AnnData]], within: str | None = None,
         frame.index = _unique_index(a.obs_names, pd.Index(list(taken)), name) if i else pd.Index(a.obs_names.astype(str))
         taken.update(frame.index)
         obs_frames.append(frame)
+        renamed = not frame.index.equals(pd.Index(a.obs_names.astype(str)))
+        if (entry := _xenium_run_entry(a, labels[-1], f"{name}:" if renamed else "")) is not None:
+            runs.append(entry)
 
     report("Putting the files' samples together")
     obs = pd.concat(obs_frames, axis=0, join="outer")
@@ -209,6 +218,7 @@ def concat_files(parts: list[tuple[str, ad.AnnData]], within: str | None = None,
                 images[k if k not in images else f"{name}/{k}"] = v
     if images:
         uns["spatial"] = images
+    uns = _with_xenium_runs(uns, runs)
     var = _union_var([a.var for _, a in parts], genes)
     return ad.AnnData(X=X, obs=obs, var=var, uns=uns, obsm=obsm), col
 
@@ -292,6 +302,24 @@ def _unique_index(names: pd.Index, taken: pd.Index, stem: str) -> pd.Index:
     if names.has_duplicates or names.isin(taken).any():
         names = pd.Index([f"{stem}:{n}" for n in names])
     return names
+
+
+def _xenium_run_entry(a: ad.AnnData, samples, prefix: str) -> dict | None:
+    """uns['xenium_runs'] entry of a file read from a Xenium folder: its info, the samples made
+    of its cells and what was put before its cell ids (None if it isn't a Xenium file)."""
+    info = a.uns.get("xenium")
+    if not isinstance(info, dict) or not info.get("path"):
+        return None
+    return {**info, "samples": [str(x) for x in dict.fromkeys(samples) if x is not None], "prefix": prefix}
+
+
+def _with_xenium_runs(uns: dict, entries: list[dict]) -> dict:
+    """`uns` with uns['xenium_runs'] ({"0": entry, ...}) - each Xenium run's own folder, for
+    the samples it made (a merged dataset's uns['xenium'] is only the first file's)."""
+    if entries:
+        uns = dict(uns)
+        uns["xenium_runs"] = {str(i): e for i, e in enumerate(entries)}
+    return uns
 
 
 def _free_name(taken, name: str) -> str:

@@ -23,7 +23,7 @@ import numpy as np
 import panel as pn
 from bokeh.models import ColumnDataSource
 
-from . import alignment, background
+from . import alignment, background, xenium
 from .color_controls import HINT_STYLE
 from .colors import pack_color
 from .state import ALL_SAMPLES
@@ -53,7 +53,7 @@ _CELL_REACH = 30.0
 
 
 class XeniumLayers:
-    def __init__(self, fig, dataset, run, get_sample, get_box, view_budget, channel_genes, on_note,
+    def __init__(self, fig, dataset, runs, get_sample, get_box, view_budget, channel_genes, on_note,
                  on_cells_hidden=None, get_cell_colors=None):
         """`channel_genes()`: [(channel label, gene name)] of the Gene view's channels (empty
         outside it); `on_note()`: called when note() changed after a background step;
@@ -65,7 +65,8 @@ class XeniumLayers:
         self.on_cells_hidden = on_cells_hidden or (lambda hidden: None)
         self.cells_hidden = False
         self._n_cells_view = 0
-        self.fig, self.dataset, self.run = fig, dataset, run
+        self.fig, self.dataset = fig, dataset
+        self.runs = list(runs)  # the Xenium runs of the dataset's samples (one per folder loaded)
         self.get_sample, self.get_box = get_sample, get_box
         self.view_budget, self.channel_genes, self.on_note = view_budget, channel_genes, on_note
         empty_img = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
@@ -94,11 +95,12 @@ class XeniumLayers:
         self.tx_dots = fig.scatter("x", "y", source=self.tx_src, size=3, fill_color="c", line_color="#000000",
                                    line_width=0.3, marker="circle")
 
-        channels = run.channels()
-        self.channels = {c.name: c for c in channels}
+        # The stains of every run, by name (a sample's own run supplies its image: see _chosen).
+        self.channel_names = list(dict.fromkeys(c.name for r in self.runs for c in r.channels()))
+        channels = self.channel_names
         self.image_select = pn.widgets.MultiChoice(
             name="Morphology image" if channels else "Morphology image (none found)",
-            options=list(self.channels), value=[], disabled=not channels, sizing_mode="stretch_width",
+            options=self.channel_names, value=[], disabled=not channels, sizing_mode="stretch_width",
             description="Xenium's morphology stains, shown under the cells - lower the cell opacity to see "
                         "them. Several are blended, each in its own color; zooming in reads a sharper level "
                         "of the image for the view.",
@@ -107,8 +109,8 @@ class XeniumLayers:
                                                  value=1.0, sizing_mode="stretch_width", visible=False)
         self.image_opacity = pn.widgets.FloatSlider(name="Image opacity", start=0.0, end=1.0, step=0.05,
                                                     value=1.0, sizing_mode="stretch_width", visible=False)
-        has_cells = run.has("cell_boundaries.parquet")
-        has_nuclei = run.has("nucleus_boundaries.parquet")
+        has_cells = any(r.has("cell_boundaries.parquet") for r in self.runs)
+        has_nuclei = any(r.has("nucleus_boundaries.parquet") for r in self.runs)
         outline_options = ([OUTLINES_CELLS] if has_cells else []) + (
             [OUTLINES_BOTH] if has_cells and has_nuclei else []) + (
             [OUTLINES_NUCLEI] if has_nuclei else []) + [OUTLINES_NONE]
@@ -127,7 +129,7 @@ class XeniumLayers:
             "Each cell's segmented area in its color, at every zoom level. Cell opacity applies; the cell "
             "shape and size don't.", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 25),
         )
-        has_tx = run.has("transcripts.parquet")
+        has_tx = any(r.has("transcripts.parquet") for r in self.runs)
         self.tx_mode = pn.widgets.Select(
             name="Transcripts (when zoomed in)", options=[TX_CHANNELS, TX_ALL, TX_NONE] if has_tx else [TX_NONE],
             value=TX_CHANNELS if has_tx else TX_NONE, sizing_mode="stretch_width",
@@ -147,10 +149,9 @@ class XeniumLayers:
             styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 25),
         )
         self.hint = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 5))
-        info = run.folder.rstrip("/").split("/")[-1]
+        self.title = pn.pane.HTML("", margin=(10, 5, 0, 5), sizing_mode="stretch_width")
         self.layout = pn.Column(
-            pn.pane.HTML(f"<b>Xenium</b> <span style='color:var(--sv-text-faint)'>({html.escape(info)})</span>",
-                         margin=(10, 5, 0, 5), sizing_mode="stretch_width"),
+            self.title,
             self.fill_cells, self.fill_hint,
             self.image_select, self.brightness, self.image_opacity,
             pn.Row(self.outline_mode, self.outline_color, sizing_mode="stretch_width", margin=0),
@@ -160,6 +161,7 @@ class XeniumLayers:
 
         self._notes = {"image": "", "outlines": "", "transcripts": ""}
         self._covered = {"outlines": None, "transcripts": None, "image": None}  # (key, box) drawn
+        self._image_run = None  # the run the image drawn is of
         self._tokens = {"transcripts": 0, "image": 0, "overview": 0, "fill_over": 0, "fill_detail": 0}
         self.image_select.param.watch(self._on_image_change, "value")
         self.brightness.param.watch(self._on_image_change, "value")
@@ -174,6 +176,30 @@ class XeniumLayers:
         self._update_hint()
 
     # -- public ---------------------------------------------------------------------------
+
+    @property
+    def run(self):
+        """The Xenium run of the selected sample (None for all samples side by side, or a sample
+        that isn't from a run)."""
+        sample = self.get_sample()
+        return None if sample == ALL_SAMPLES else xenium.run_for(self.dataset, sample)
+
+    def _cell_names(self, run):
+        """The dataset's cell names as the run's files call its cells - a placeholder for the
+        cells of other runs, which so match none of its outlines."""
+        obs = np.asarray(self.dataset.adata.obs_names).astype(str).astype(object)
+        if run.samples is None:
+            return obs
+        names = np.array([f"\x00{i}" for i in range(len(obs))], dtype=object)
+        have = set(self.dataset.sample_ids)
+        for sample in run.samples:
+            if sample in have:
+                rows = np.asarray(self.dataset.sample_indices(sample))
+                own = obs[rows]
+                if run.prefix:
+                    own = np.array([n[len(run.prefix):] if n.startswith(run.prefix) else n for n in own], dtype=object)
+                names[rows] = own
+        return names
 
     def update(self, box=None, force: bool = False):
         """Draws the layers for the view `box` (the current view if None)."""
@@ -245,7 +271,8 @@ class XeniumLayers:
     # -- what's drawable -------------------------------------------------------------------
 
     def _usable(self, sample) -> bool:
-        return sample != ALL_SAMPLES and alignment.records(self.dataset).get(sample) is None
+        return (sample != ALL_SAMPLES and alignment.records(self.dataset).get(sample) is None
+                and xenium.run_for(self.dataset, sample) is not None)
 
     def _clear_all(self):
         for name in ("outlines", "transcripts", "image"):
@@ -295,7 +322,8 @@ class XeniumLayers:
         shows sharply, the view's (and a margin's) at the screen's resolution."""
         if not self._fill_active(sample):
             return
-        outlines = self.run.outlines("cell", self.dataset.adata.obs_names)
+        run = self.run
+        outlines = run.outlines("cell", self._cell_names(run))
         if outlines is None:
             return
         doc = self.fig.document or pn.state.curdoc
@@ -374,6 +402,10 @@ class XeniumLayers:
         self.tx_size.visible = self.tx_mode.value != TX_NONE
         self.outline_color.visible = self.outline_mode.value != OUTLINES_NONE
         sample = self.get_sample()
+        run = self.run
+        info = "" if run is None else (f" <span style='color:var(--sv-text-faint)'>"
+                                       f"({html.escape(run.folder.rstrip('/').split('/')[-1])})</span>")
+        self.title.object = f"<b>Xenium</b>{info}"
         if sample == ALL_SAMPLES:
             self.hint.object = "Not shown with all samples side by side."
         elif not self._usable(sample):
@@ -419,15 +451,16 @@ class XeniumLayers:
             return
         wide = _widen(box)
         rows = np.asarray(idx)[_in_box(coords, _grow(wide, _CELL_REACH))]
-        obs_names = self.dataset.adata.obs_names
+        run = self.run
+        obs_names = self._cell_names(run)
         cells = nuclei = _empty_line()
         if mode in (OUTLINES_CELLS, OUTLINES_BOTH):
-            outlines = self.run.outlines("cell", obs_names)
+            outlines = run.outlines("cell", obs_names)
             if outlines is not None:
                 x, y = outlines.lines(rows)
                 cells = {"x": x, "y": y}
         if mode in (OUTLINES_NUCLEI, OUTLINES_BOTH):
-            outlines = self.run.outlines("nucleus", obs_names)
+            outlines = run.outlines("nucleus", obs_names)
             if outlines is not None:
                 x, y = outlines.lines(rows)
                 nuclei = {"x": x, "y": y}
@@ -470,7 +503,8 @@ class XeniumLayers:
             if len(self.tx_src.data["x"]):
                 self.tx_src.data = {"x": np.zeros(0, np.float32), "y": np.zeros(0, np.float32), "c": np.zeros(0, np.uint32)}
             return
-        key = (None if codes is None else tuple(int(c) for c in codes), tuple(sorted((colors or {}).items())))
+        key = (self.run.folder, None if codes is None else tuple(int(c) for c in codes),
+               tuple(sorted((colors or {}).items())))
         cov = self._covered["transcripts"]
         if not force and cov is not None and cov[0] == key and _contains(cov[1], box):
             # What's drawn covers the view: only the count in view changed.
@@ -524,11 +558,22 @@ class XeniumLayers:
             r.glyph.global_alpha = event.new
 
     def _chosen(self):
-        return [(self.channels[n], _STAIN_COLORS[list(self.channels).index(n) % len(_STAIN_COLORS)])
-                for n in self.image_select.value if n in self.channels]
+        """[(the selected sample's run's channel, its color)] of the stains picked."""
+        run = self.run
+        have = {c.name: c for c in run.channels()} if run is not None else {}
+        return [(have[n], _STAIN_COLORS[self.channel_names.index(n) % len(_STAIN_COLORS)])
+                for n in self.image_select.value if n in have]
 
     def _update_image(self, box, force: bool, overview: bool = False):
         chosen = self._chosen()
+        run = self.run
+        if run is not None and run.folder != self._image_run:  # another sample's image: redo it all
+            self._image_run = run.folder
+            self._covered["image"] = None
+            overview = True
+            for src in (self.lo_src, self.hi_src):
+                if len(src.data["image"]):
+                    src.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
         if not chosen:
             self._tokens["image"] += 1
             self._tokens["overview"] += 1
@@ -542,7 +587,7 @@ class XeniumLayers:
         k_lo = pyr.level_for_side(_OVERVIEW_SIDE)
         brightness = self.brightness.value
         doc = self.fig.document or pn.state.curdoc
-        ps = self.run.pixel_size
+        ps = run.pixel_size
         if overview or not len(self.lo_src.data["image"]):
             self._tokens["overview"] += 1
             otoken = self._tokens["overview"]
@@ -584,7 +629,7 @@ class XeniumLayers:
                 self.hi_src.data = {"image": [], "x": [], "y": [], "dw": [], "dh": []}
             self._notes["image"] = f"{names} image, 1/{pyr.levels[k_lo].downsample:.0f} resolution"
             return
-        key = (tuple(c.name for c, _ in chosen), brightness, k)
+        key = (run.folder, tuple(c.name for c, _ in chosen), brightness, k)
         cov = self._covered["image"]
         if not force and cov is not None and cov[0] == key and _contains(cov[1], box):
             return

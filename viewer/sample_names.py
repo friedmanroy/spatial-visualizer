@@ -25,6 +25,12 @@ def rename(state, names: dict[str, str]) -> str | None:
     if isinstance(images, Mapping):  # tissue images loaded for a sample (tissue_image)
         if any(k in mapping for k in images) and not any(mapping[k] in images for k in images if k in mapping):
             dataset.adata.uns["spatial"] = {mapping.get(k, k): v for k, v in images.items()}
+    runs = dataset.adata.uns.get("xenium_runs")
+    if isinstance(runs, Mapping):  # which Xenium run each sample's cells came from (xenium.run_for)
+        dataset.adata.uns["xenium_runs"] = {
+            k: {**v, "samples": [mapping.get(str(x), str(x)) for x in v.get("samples", [])]} if isinstance(v, Mapping) else v
+            for k, v in runs.items()}
+        dataset._xenium_runs = {}
     regions = state.regions
     if regions is not None and regions.dataset is dataset:
         for region in regions.items:
