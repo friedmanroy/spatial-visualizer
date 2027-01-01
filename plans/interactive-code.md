@@ -20,7 +20,11 @@ console runs in that process on that object. Nothing is copied and no separate k
   `!python -m pip`, `!uv pip`) installs as `%pip` does.
 - Variables persist from cell to cell, as in a notebook.
 - Output: printed text and errors, DataFrames as HTML tables, matplotlib figures as images
-  (Agg backend; figures left open after a cell are captured and closed).
+  (Agg backend; `plt.show()` and figures left open after a cell are captured and closed).
+- Output is live: the engine keeps the running cell's output behind a lock (`Engine.live()`),
+  and the panel reads it every 250 ms while the cell runs, updating the text being printed in
+  place and adding new figures and tables. `\r` redraws (tqdm progress bars) show only their
+  latest state; a cell that prints a lot keeps the first 100,000 characters.
 - A list of the names the console provides, kept up to date while the panel is open: `adata`,
   the `reg_…` columns of the drawn regions, `vis_cells`, `vis_genes`, and the loaded layers.
 - A (?) tooltip next to the title (house style: explanations go in tooltips, not extra lines)

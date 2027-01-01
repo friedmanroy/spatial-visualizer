@@ -24,6 +24,7 @@ from .state import SPATIAL_KEYS
 
 #: figures are shown this wide (px)
 _FIGURE_WIDTH = 460
+LIVE_PERIOD_MS = 250  # how often a running cell's output is shown
 #: a cell's editor grows with its code, from this many lines to at most this many (then scrolls)
 _MIN_LINES, _MAX_LINES = 3, 30
 #: px per line of the editor, and for its padding
@@ -222,7 +223,7 @@ class CodeConsole:
     def _on_clear(self, event=None):
         with pn.io.hold():
             for cell in self.cells:
-                cell.output.clear()
+                cell.clear()
                 if cell is not self._running_cell:
                     cell.label.object = "[ ]"
 
@@ -321,16 +322,25 @@ class CodeConsole:
             hidden_genes = ds.background_mask()
         except Exception:
             hidden_genes = None
+        cell.clear()
+
+        def pump():  # the output so far, while the cell runs
+            outputs = self.engine.live()
+            if outputs is not None:
+                cell.show(outputs)
+
+        poll = pn.state.add_periodic_callback(pump, period=LIVE_PERIOD_MS)
         try:
             result, changes = await asyncio.to_thread(self.engine.run_on, ds.adata, code, self._region_sets(ds),
                                                       visible, hidden_genes, (ds.sample_col,) if ds.sample_col else (),
                                                       SPATIAL_KEYS)
         finally:
+            poll.stop()
             self._running_cell = None
         self.count += 1
         with pn.io.hold():
             cell.label.object = f"[{self.count}]"
-            cell.show(result)
+            cell.show(result.outputs)
             self.status.object = "" if result.ok else ("Stopped." if result.interrupted else "Finished with an error.")
             if changes.any:
                 self.on_changes(changes)
@@ -392,17 +402,42 @@ class _Cell:
         if self.editor.value != code:
             self.editor.value = code
 
-    def show(self, result):
-        """Shows a run's output (in place of the last one's)."""
-        items = []
-        for out in result.outputs:
-            if out.kind == "png":
-                items.append(pn.pane.PNG(out.data, width=_FIGURE_WIDTH, margin=(2, 8)))
-            elif out.kind == "html":
-                items.append(pn.pane.HTML(f"<div style='font-size:12px;max-height:420px;overflow:auto'>{out.data}</div>",
-                                          sizing_mode="stretch_width", margin=(2, 8)))
-            else:
-                color = "color:var(--sv-danger, #c0392b);" if out.kind == "error" else ""
-                items.append(pn.pane.HTML(f"<pre style='{_TEXT_STYLE}{color}'>{html.escape(str(out.data))}</pre>",
-                                          sizing_mode="stretch_width", margin=0))
-        self.output[:] = items
+    @staticmethod
+    def _pane(out):
+        if out.kind == "png":
+            return pn.pane.PNG(out.data, width=_FIGURE_WIDTH, margin=(2, 8))
+        if out.kind == "html":
+            return pn.pane.HTML(f"<div style='font-size:12px;max-height:420px;overflow:auto'>{out.data}</div>",
+                                sizing_mode="stretch_width", margin=(2, 8))
+        return pn.pane.HTML(_Cell._text_html(out), sizing_mode="stretch_width", margin=0)
+
+    @staticmethod
+    def _text_html(out) -> str:
+        color = "color:var(--sv-danger, #c0392b);" if out.kind == "error" else ""
+        return f"<pre style='{_TEXT_STYLE}{color}'>{html.escape(str(out.data))}</pre>"
+
+    def clear(self):
+        self._shown = []
+        self.output[:] = []
+
+    def show(self, outputs):
+        """Shows a run's output so far (called repeatedly while it runs): panes already shown
+        are kept, the text still being printed is updated in place, new pieces are added."""
+        shown = getattr(self, "_shown", [])
+        keep = 0
+        while keep < len(shown) and keep < len(outputs):
+            old, new = shown[keep], outputs[keep]
+            if old is new:
+                keep += 1
+                continue
+            if old.kind == new.kind and old.kind in ("text", "error") and keep == len(shown) - 1:
+                if old.data != new.data:  # the text still being printed: update it in place
+                    self.output[keep].object = self._text_html(new)
+                shown[keep] = new
+                keep += 1
+                continue
+            break
+        panes = list(self.output.objects[:keep]) + [self._pane(o) for o in outputs[keep:]]
+        if keep != len(self.output.objects) or len(outputs) > keep:
+            self.output[:] = panes
+        self._shown = list(outputs)

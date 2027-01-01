@@ -132,7 +132,8 @@ unzip a newer version yourself instead, copy `cache/` into the new folder.
   `.obs`, `.var`, `.obsm`, `.uns` and `.layers` (the file's layers are read the first time the
   console opens). Shift+Enter runs a cell and moves to the next, Ctrl/Cmd+Enter runs it and stays;
   **Run all** runs every cell. Magics (`%timeit`...), `display()`, tables and matplotlib figures
-  work as in Jupyter, and `!command` output shows in the cell.
+  work as in Jupyter, and `!command` output shows in the cell. Output appears while the cell
+  runs, progress bars included.
 - What a cell changes shows right away: new `.obs` columns can be colored by, new embeddings in
   `.obsm` appear in the Single cell view, genes are redrawn from a changed `.X`.
 - Each drawn region is a True/False column `adata.obs['reg_<name>']` (spaces become `_`, other

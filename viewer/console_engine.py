@@ -358,7 +358,7 @@ class _Capture(io.TextIOBase):
     def write(self, s):
         sink = self.owner._sink
         if sink is not None and threading.get_ident() == self.owner._thread:
-            sink.append(s)
+            self.owner._write(s)
             return len(s)
         return self.real.write(s)
 
@@ -396,6 +396,24 @@ def _from_mime(data: dict) -> Output | None:
     if "text/plain" in data:
         return Output("repr", data["text/plain"])
     return None
+
+
+def collapse_text(text: str) -> str:
+    """Printed text as a terminal shows it: on each line, what follows the last carriage return
+    (so a progress bar that redraws itself with \\r shows its latest state, not every update)."""
+    if "\r" not in text:
+        return text
+    lines = []
+    for line in text.split("\n"):
+        parts = [p for p in line.split("\r") if p]
+        lines.append(parts[-1] if parts else "")
+    return "\n".join(lines)
+
+
+def _capped(text: str, dropped: int = 0) -> str:
+    """At most MAX_TEXT characters of the text; `dropped`: characters already cut from it."""
+    more = max(len(text) - MAX_TEXT, 0) + dropped
+    return text[:MAX_TEXT] + f"\n… ({more:,} more characters not shown)" if more else text
 
 
 def _split_last(code: str):
@@ -464,6 +482,8 @@ class Engine:
     def __init__(self):
         self.namespace: dict = {"__name__": "__console__"}
         self._sink: list[str] | None = None
+        self._sink_len = self._dropped = 0
+        self._lock = threading.Lock()  # the running cell's output, read live by the panel
         self._thread: int | None = None
         self._outputs: list[Output] | None = None
         self._shell = None
@@ -479,6 +499,38 @@ class Engine:
             sys.stderr = _Capture(sys.stderr, self)
             self._installed = True
 
+    def _write(self, s: str):
+        """Text printed by the running cell. Kept bounded: past a few times what can be shown,
+        it's collapsed (progress bars) and cut, so a long-printing loop can't fill the memory."""
+        with self._lock:
+            if self._sink is None:
+                return
+            self._sink.append(s)
+            self._sink_len += len(s)
+            if self._sink_len > 4 * MAX_TEXT:
+                text = collapse_text("".join(self._sink))
+                if len(text) > 2 * MAX_TEXT:
+                    self._dropped += len(text) - 2 * MAX_TEXT
+                    text = text[:2 * MAX_TEXT]
+                self._sink[:] = [text]
+                self._sink_len = len(text)
+
+    def _append(self, out: Output):
+        with self._lock:
+            if self._outputs is not None:
+                self._outputs.append(out)
+
+    def live(self) -> list[Output] | None:
+        """The running cell's output so far (its printed text up to now included), for the
+        panel to show while the cell runs; None when no cell is running."""
+        with self._lock:
+            if self._outputs is None:
+                return None
+            outs = list(self._outputs)
+            if self._sink:
+                outs.append(Output("text", _capped(collapse_text("".join(self._sink)), self._dropped)))
+            return outs
+
     def _publish(self, data: dict):
         """display(...) inside a cell: shows the value in the cell's output now."""
         if self._outputs is None:
@@ -486,7 +538,7 @@ class Engine:
         self._flush_text()
         out = _from_mime(data)
         if out is not None:
-            self._outputs.append(out)
+            self._append(out)
 
     def _show(self, value):
         """Shows the value of a cell's last line (as a notebook does)."""
@@ -495,17 +547,19 @@ class Engine:
         try:
             data, _ = self._shell.display_formatter.format(value)
         except Exception as exc:
-            self._outputs.append(Output("error", f"(couldn't show the value: {exc})"))
+            self._append(Output("error", f"(couldn't show the value: {exc})"))
             return
         self._publish(data)
 
     def _flush_text(self):
-        if self._sink:
-            text = "".join(self._sink)
+        with self._lock:
+            if not self._sink:
+                return
+            text = _capped(collapse_text("".join(self._sink)), self._dropped)
             self._sink.clear()
-            if len(text) > MAX_TEXT:
-                text = text[:MAX_TEXT] + f"\n… ({len(text) - MAX_TEXT:,} more characters not shown)"
-            self._outputs.append(Output("text", text))
+            self._sink_len = self._dropped = 0
+            if self._outputs is not None:
+                self._outputs.append(Output("text", text))
 
     def interrupt(self) -> bool:
         """Raises KeyboardInterrupt in the running cell (when it next runs Python code)."""
@@ -573,12 +627,24 @@ class Engine:
         from IPython.core.interactiveshell import InteractiveShell
         InteractiveShell._instance = self._shell  # what IPython's display() publishes to
         result = Result()
-        self._outputs, self._sink = result.outputs, []
+        with self._lock:
+            self._outputs, self._sink, self._sink_len = result.outputs, [], 0
+            self._dropped = 0
         self._thread = threading.get_ident()
         import matplotlib
         matplotlib.use("Agg")  # (as the rest of the app: no windows)
         import matplotlib.pyplot as plt
         figures_before = set(plt.get_fignums())
+        real_show = plt.show
+
+        def show(*args, **kwargs):  # plt.show() (scanpy calls it): the figures go out now
+            if threading.get_ident() != self._thread:
+                return real_show(*args, **kwargs)
+            self._flush_text()
+            for out in self._figures(plt, figures_before):
+                self._append(out)
+
+        plt.show = show
         try:
             code = self._shell.transform_cell(code)  # magics -> calls to the shell
             body, last = _split_last(code)
@@ -592,19 +658,23 @@ class Engine:
         except KeyboardInterrupt:
             result.ok, result.interrupted = False, True
             self._flush_text()
-            result.outputs.append(Output("error", "Stopped."))
+            self._append(Output("error", "Stopped."))
         except BaseException as exc:  # noqa: BLE001 - the cell's error is its output
             result.ok = False
             self._flush_text()
-            result.outputs.append(Output("error", self._format_error(exc, code)))
+            self._append(Output("error", self._format_error(exc, code)))
         finally:
+            plt.show = real_show
             self._thread = None
             try:
                 self._flush_text()
             finally:
-                self._sink = None
-            result.outputs.extend(self._figures(plt, figures_before))
-            self._outputs = None
+                with self._lock:
+                    self._sink = None
+            figures = self._figures(plt, figures_before)
+            with self._lock:
+                result.outputs.extend(figures)
+                self._outputs = None
         return result
 
     @staticmethod
