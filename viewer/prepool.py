@@ -67,6 +67,8 @@ class FileHeader:
     raw: bool  # .X looks like raw counts
     whole: bool  # .X was read too: the file can't be read piece by piece
     layer: str | None = None  # the layer read in place of .X (None: .X itself)
+    #: after pool(): each spot's hexagon (row of the pooled AnnData), -1 for spots left out
+    hex_id: np.ndarray | None = None
 
 
 def read_header(path: str) -> FileHeader:
@@ -178,9 +180,30 @@ def pool(header: FileHeader, sample_col: str | None, report=_no_report) -> ad.An
     del coords, sample_codes
     n_spots = np.bincount(hex_id[hex_id >= 0], minlength=n_hex)
 
-    # Expression: each block of rows added into its hexagons as it's read.
+    X = pool_rows(_row_chunks(header), hex_id, n_hex, light.n_vars, header.raw, report)
+    header.hex_id = hex_id
+    if header.whole:
+        header.adata = None  # let the spots go: the hexagons replace them
+
+    report(f"Giving the {n_hex:,} hexagons the spots' obs columns")
+    obs = _pooled_obs(light.obs, hex_id, n_hex, sample_col)
+    if sample_col is not None:
+        categories = light.obs[sample_col].astype("category").cat.categories
+        obs[sample_col] = pd.Categorical.from_codes(np.asarray(hex_sample), categories=categories)
+    obs["n_spots"] = n_spots
+    obs.index = [f"hex{i}" for i in range(n_hex)]
+    return ad.AnnData(X=X, obs=obs, var=light.var.copy(), uns=dict(light.uns),
+                      obsm={"spatial": np.vstack(centers) if centers else np.zeros((0, 2))})
+
+
+def pool_rows(chunks, hex_id: np.ndarray, n_hex: int, n_vars: int, raw: bool, report=_no_report) -> sp.csr_matrix:
+    """(n_hex, n_vars) float32 CSR: the rows of a matrix, given as (first row, CSR block) chunks,
+    added into their hexagons (`hex_id`: each row's hexagon, -1: left out) - or, for values
+    that aren't raw counts (`raw` False), averaged, as summing normalized values means nothing."""
+    n_obs = len(hex_id)
+    n_spots = np.bincount(hex_id[hex_id >= 0], minlength=n_hex)
     total, parts, parts_nnz = None, [], 0
-    for start, block in _row_chunks(header):
+    for start, block in chunks:
         report(f"Adding spots {start + 1:,}-{start + block.shape[0]:,} of {n_obs:,} into their hexagons")
         ids = hex_id[start:start + block.shape[0]]
         rows = np.flatnonzero(ids >= 0)
@@ -194,22 +217,11 @@ def pool(header: FileHeader, sample_col: str | None, report=_no_report) -> ad.An
             parts, parts_nnz = [], 0
     if parts:
         total = reduce(operator.add, parts if total is None else [total, *parts])
-    X = sp.csr_matrix(total, dtype=np.float32) if total is not None else sp.csr_matrix((n_hex, light.n_vars), dtype=np.float32)
+    X = sp.csr_matrix(total, dtype=np.float32) if total is not None else sp.csr_matrix((n_hex, n_vars), dtype=np.float32)
     del total, parts
-    if not header.raw:  # summing normalized values means nothing: their mean instead
+    if not raw:
         X = sp.csr_matrix(sp.diags((1.0 / np.maximum(n_spots, 1)).astype(np.float32)) @ X)
-    if header.whole:
-        header.adata = None  # let the spots go: the hexagons replace them
-
-    report(f"Giving the {n_hex:,} hexagons the spots' obs columns")
-    obs = _pooled_obs(light.obs, hex_id, n_hex, sample_col)
-    if sample_col is not None:
-        categories = light.obs[sample_col].astype("category").cat.categories
-        obs[sample_col] = pd.Categorical.from_codes(np.asarray(hex_sample), categories=categories)
-    obs["n_spots"] = n_spots
-    obs.index = [f"hex{i}" for i in range(n_hex)]
-    return ad.AnnData(X=X, obs=obs, var=light.var.copy(), uns=dict(light.uns),
-                      obsm={"spatial": np.vstack(centers) if centers else np.zeros((0, 2))})
+    return X
 
 
 def _pooled_obs(obs: pd.DataFrame, hex_id: np.ndarray, n_hex: int, skip: str | None) -> pd.DataFrame:

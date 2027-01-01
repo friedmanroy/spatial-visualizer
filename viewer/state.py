@@ -232,6 +232,11 @@ class Dataset:
         # How many spots the load page pooled the hexagons standing in for them from
         # (prepool), or None if the file's own spots are shown.
         self.pooled_from: int | None = None
+        # Where each row came from (layers.LayerSource per file, in row order), for reading the
+        # files' layers when the interactive code console opens; None: not known (e.g. after
+        # samples were added or deleted). layers_read: whether that was done.
+        self.layer_sources: list | None = None
+        self.layers_read = False
         # Cells erased on the canvas (the Eraser): left out of every sample, view and export
         # until shown again. None: none erased.
         self.hidden: np.ndarray | None = None

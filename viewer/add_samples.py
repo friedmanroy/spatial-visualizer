@@ -243,7 +243,13 @@ def union_genes(gene_lists) -> pd.Index:
 
 def _lined_up(new: ad.AnnData, genes: pd.Index):
     """`new`'s .X with the columns of `genes`, in their order (0 where it doesn't have one)."""
-    names = pd.Index(new.var_names).astype(str)
+    return lined_up_matrix(new.X, new.var_names, genes)
+
+
+def lined_up_matrix(X, var_names, genes: pd.Index):
+    """The matrix X (columns: `var_names`) with the columns of `genes`, in their order (0 where
+    it doesn't have one)."""
+    names = pd.Index(var_names).astype(str)
     if names.is_unique:
         where = names.get_indexer(genes)
     else:  # a gene listed twice: its first column
@@ -253,8 +259,7 @@ def _lined_up(new: ad.AnnData, genes: pd.Index):
         where = np.array([first.get(g, -1) for g in genes], dtype=np.int64)
     found = np.flatnonzero(where >= 0)
     pick = sp.csr_matrix((np.ones(len(found), dtype=np.float32), (where[found], found)),
-                         shape=(new.n_vars, len(genes)))
-    X = new.X
+                         shape=(len(names), len(genes)))
     return sp.csr_matrix(X @ pick) if sp.issparse(X) else np.asarray(X) @ pick.toarray()
 
 

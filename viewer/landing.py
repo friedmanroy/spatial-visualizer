@@ -33,6 +33,7 @@ from .color_controls import HINT_STYLE, keep_filled
 from .tooltips import with_tooltip
 from .file_picker import DATA_FILE_PATTERN, ask_open_paths, remember_folder_of
 from .seurat import is_rds
+from .layers import LayerSource
 from .state import (X_LAYER, Dataset, coordinate_keys, guess_spatial_key, h5ad_layers, read_h5ad_matrix,
                     read_viewer_file)
 from .version import print_exception
@@ -283,7 +284,11 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
               "pooled_from": None, "syncing": False, "key_chosen": False,
               # the files to load: (path, sample name) each; which one is read first (the lead);
               # once several were put together, (path, its genes) of each, in order
-              "parts": [], "lead": 0, "multi": None}
+              "parts": [], "lead": 0, "multi": None,
+              # each file's spots' hexagons when pooled (path -> prepool.FileHeader.hex_id), and
+              # where each row of the data came from (layers.LayerSource per file), for reading
+              # the files' layers later (the interactive code console)
+              "hex_ids": {}, "sources": None}
 
     def unit_word(plural: bool = True) -> str:
         return ("hexagons" if plural else "hexagon") if holder["aggregated"] else ("cells" if plural else "cell")
@@ -486,7 +491,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
             return
         steps.visible = pool_step.visible = False
         holder.update(header=None, spatial_key=None, layer=None, file_spatial=None, adata=None, key_chosen=False,
-                      rds_X=None, parts=parts, lead=0, multi=None)
+                      rds_X=None, parts=parts, lead=0, multi=None, hex_ids={}, sources=None)
         coords_select.disabled = layer_select.disabled = False
         status.object = ""
         title = "Loading file..." if len(parts) == 1 else f"Loading {len(parts)} files..."
@@ -603,6 +608,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
                 holder["layer"] = layer
                 if pool_checkbox.visible and pool_checkbox.value:
                     adata = await asyncio.to_thread(prepool.pool, header, col, report=busy.step)
+                    holder["hex_ids"][path] = header.hex_id.astype(np.int32)
                     pooled_from = n_spots
                 elif header.whole:
                     adata = header.adata
@@ -633,7 +639,9 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
                     n = other.adata.n_obs
                     if pooling:
                         within = col if col is not None and col in other.adata.obs else None
-                        return prepool.pool(other, within, report=busy.step), other.raw, n
+                        pooled = prepool.pool(other, within, report=busy.step)
+                        holder["hex_ids"][p] = other.hex_id.astype(np.int32)
+                        return pooled, other.raw, n
                     if other.whole:
                         return other.adata, other.raw, None
                     a = read_viewer_file(p, layer)
@@ -655,6 +663,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         parts = holder["parts"]
         if len(parts) <= 1:
             holder["multi"] = None
+            holder["sources"] = [LayerSource(path, adata.n_obs, adata.var_names.copy(), holder["hex_ids"].get(path))]
             await open_data(path, adata, raw, sample_col=sample_col, pooled_from=pooled_from)
             return
 
@@ -679,6 +688,8 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
             loaded.append((name, other))
         combined, col = await asyncio.to_thread(add_samples.concat_files, loaded, sample_col, busy.step)
         holder["multi"] = [(p, a.var_names.copy()) for (p, _), (_, a) in zip(parts, loaded)]
+        holder["sources"] = [LayerSource(p, a.n_obs, a.var_names.copy(), holder["hex_ids"].get(p))
+                             for (p, _), (_, a) in zip(parts, loaded)]
         del loaded, adata
         holder["adata"] = None  # a new AnnData: open_data takes it in
         await open_data(_multi_key(parts), combined, raw, sample_col=col, pooled_from=spots)
@@ -723,6 +734,7 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
         ds = Dataset(adata, name=f"{len(multi)} files" if multi else os.path.basename(path))
         ds.color_cache = ColorCache(path)  # several files: their own cache, for that set of files
         ds.pooled_from = pooled_from
+        ds.layer_sources = holder["sources"]
         normalize_checkbox.disabled = False
         typing.guess_species(adata.var_names)
         state.gene_filter.set_genes(adata.var_names)

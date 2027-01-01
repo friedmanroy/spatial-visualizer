@@ -76,6 +76,10 @@ When the console first opens, it also reads the file's `.layers` (only those; `r
   as `prepool` pools the counts).
 - `.rds` and Xenium inputs have no layers.
 - Layers count toward memory: the tooltip states how much they added.
+- Where each row came from is recorded on loading (`layers.LayerSource` per file, on
+  `Dataset.layer_sources`; for pooled files each spot's hexagon, as int32). After samples are
+  added or deleted in the viewer that record is gone, and the layers aren't read (the tooltip says
+  so).
 
 ## After each run: syncing changes back
 
@@ -132,5 +136,5 @@ console must not ship in any version served on a network address. Noted in the R
 1. Console panel, IPython engine, output capture, region / `vis_cells` / `vis_genes` columns,
    `.obs` sync, shape check with fallback, tooltip. (Done.)
 2. Full sync table (obsm, X values, var, uns). (Done.)
-3. Layers loading.
+3. Layers loading. (Done.)
 4. Package installs.

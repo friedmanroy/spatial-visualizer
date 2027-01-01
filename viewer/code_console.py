@@ -15,6 +15,7 @@ import panel as pn
 
 from . import console_engine as engine_mod
 from . import session_log, themes
+from .version import print_exception
 from .color_controls import HINT_STYLE
 from .state import SPATIAL_KEYS
 
@@ -60,6 +61,7 @@ class CodeConsole:
                    self.info, margin=0),
             self.names, self.editor, self.cells, sizing_mode="stretch_both", margin=0)
         self._listening = None
+        self.layers_note = ""  # what reading the file's layers gave (for the (?) text)
 
     # ---------------------------------------------------------------- what's provided
     def _dataset(self):
@@ -87,6 +89,41 @@ class CodeConsole:
             self._listening = store
         self._refresh_names()
         self.info.value = self._info_text(ds)
+        if not ds.layers_read:
+            ds.layers_read = True
+            pn.state.execute(self._read_layers)
+
+    async def _read_layers(self):
+        """Reads the files' layers into adata.layers (once per dataset): the viewer itself
+        reads only .X. Pooled into the same hexagons as .X when the spots were pooled."""
+        from . import layers as layers_mod
+        ds = self._dataset()
+        sources = ds.layer_sources
+        if sources is None:
+            self.layers_note = ("The file's layers aren't read: the samples changed since the file was "
+                                "opened (samples added or deleted).")
+            self.info.value = self._info_text(ds)
+            return
+        names = [n for n in await asyncio.to_thread(layers_mod.available, sources) if n not in ds.adata.layers]
+        if not names:
+            self.info.value = self._info_text(ds)
+            return
+        try:
+            async with self.state.busy.show("Reading the file's layers for the code console"):
+                read = await asyncio.to_thread(layers_mod.read_layers, sources, ds.adata.var_names, ds.adata.n_obs,
+                                               self.state.busy.step)
+        except Exception as exc:
+            print_exception()
+            self.layers_note = f"The file's layers couldn't be read: {exc}"
+        else:
+            for name, X in read.items():
+                ds.adata.layers[name] = X
+            size = sum(layers_mod.nbytes(X) for X in read.values())
+            pooled = " (pooled into the hexagons, as .X)" if ds.pooled_from is not None else ""
+            self.layers_note = (f"Layers read from the file{pooled}: {', '.join(read)}. They take "
+                                f"{size / 1e6:,.0f} MB of memory.")
+        self._refresh_names()
+        self.info.value = self._info_text(ds)
 
     def _refresh_names(self, *_):
         ds = self._dataset()
@@ -99,6 +136,9 @@ class CodeConsole:
         else:
             parts.append("regions: none drawn")
         parts.append(f"<code>obs['{engine_mod.VIS_CELLS}']</code>, <code>var['{engine_mod.VIS_GENES}']</code>")
+        layer_names = [str(k) for k in ds.adata.layers.keys() if k is not None]
+        if layer_names:
+            parts.append("layers: " + ", ".join(f"<code>{html.escape(k)}</code>" for k in layer_names))
         if self._raw_counts(ds) is not None:
             parts.append("<code>raw_counts</code>")
         self.names.object = " · ".join(parts)
@@ -119,6 +159,8 @@ class CodeConsole:
         if ds.pooled_from is not None:
             lines.append(f"The spots were pooled into hexagons on loading: each row of adata is a hexagon "
                          f"(from {ds.pooled_from:,} spots in all), not a spot.")
+        if self.layers_note:
+            lines.append(self.layers_note)
         lines.append(f"Drawn regions are obs columns reg_<name> (True inside). obs['{engine_mod.VIS_CELLS}']: "
                      f"the cells the viewer shows (not erased or removed by the Cell filter). "
                      f"var['{engine_mod.VIS_GENES}']: the genes not left out by the Gene filter or as "
