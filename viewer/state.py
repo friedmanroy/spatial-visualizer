@@ -235,6 +235,9 @@ class Dataset:
         # Cells erased on the canvas (the Eraser): left out of every sample, view and export
         # until shown again. None: none erased.
         self.hidden: np.ndarray | None = None
+        # Cells the Cell filter leaves out (Preprocessing -> Cell filter): like erased cells,
+        # but kept apart from them, so moving the filter's sliders back brings them back.
+        self.filtered: np.ndarray | None = None
         self._split_indices: dict[str, np.ndarray] = {}  # each sample's cells, erased ones included
         # Samples left out of the side-by-side view (ALL_SAMPLES): the Samples panel's eyes.
         self.hidden_samples: set[str] = set()
@@ -338,8 +341,9 @@ class Dataset:
             self._binning_cache = {}
             self._grid = self._grid_indices = None
             self._split_indices = indices
-            if self.hidden is not None:
-                indices = {s: idx[~self.hidden[idx]] for s, idx in indices.items()}
+            out = self.left_out
+            if out is not None:
+                indices = {s: idx[~out[idx]] for s, idx in indices.items()}
             self.sample_col, self.sample_ids, self._sample_indices = colname, sample_ids, indices
 
     def rename_samples(self, names: dict[str, str]) -> str | None:
@@ -452,19 +456,38 @@ class Dataset:
         self.forget_sample_geometry(ALL_SAMPLES)
         return True
 
+    @property
+    def left_out(self) -> np.ndarray | None:
+        """Mask over all obs of the cells left out of every sample, view, analysis and export:
+        those erased or left out by the Cell filter. None: none are."""
+        if self.hidden is None:
+            return self.filtered
+        return self.hidden if self.filtered is None else self.hidden | self.filtered
+
     def set_hidden(self, mask: np.ndarray | None):
         """Erases the cells where `mask` (over all obs) is True, showing every other cell
         again: they're left out of every sample from then on."""
         with self.split_lock:
             self.hidden = None if mask is None or not mask.any() else np.asarray(mask, dtype=bool)
-            base = self._split_indices
-            self._sample_indices = {s: (idx if self.hidden is None else idx[~self.hidden[idx]])
-                                    for s, idx in base.items()}
-            with self._binning_lock:
-                self._lattice_cache = {}
-                self._binning_cache = {}
-                self._level_cache = {}
-            self._grid = self._grid_indices = None
+            self._resplit()
+
+    def set_filtered(self, mask: np.ndarray | None):
+        """Leaves out the cells where `mask` (over all obs) is True (the Cell filter's), in
+        place of those it left out before."""
+        with self.split_lock:
+            self.filtered = None if mask is None or not mask.any() else np.asarray(mask, dtype=bool)
+            self._resplit()
+
+    def _resplit(self):
+        """Each sample's cells, less those left out (hold split_lock)."""
+        out = self.left_out
+        self.pathway_score_cache.clear()  # per-cell scores of the cells analysed before
+        self._sample_indices = {s: (idx if out is None else idx[~out[idx]]) for s, idx in self._split_indices.items()}
+        with self._binning_lock:
+            self._lattice_cache = {}
+            self._binning_cache = {}
+            self._level_cache = {}
+        self._grid = self._grid_indices = None
 
     def grid_samples(self) -> list[str]:
         """The samples shown side by side: all but those hidden (all of them if every one is)."""
@@ -481,10 +504,22 @@ class Dataset:
             self._grid = self._grid_indices = None
         self.forget_sample_geometry(ALL_SAMPLES)
 
+    def analysis_cells(self) -> np.ndarray | None:
+        """The obs rows per-cell analyses (PCA, UMAP, Leiden, cell typing, scores) run on:
+        those not left out. None: every cell."""
+        return None if self.left_out is None else self.visible_cells()
+
+    def analysis_expression(self):
+        """(Dataset.expression() of only analysis_cells(), those rows or None for all)."""
+        rows = self.analysis_cells()
+        units = self.expression()
+        return (units, None) if rows is None else (units[rows], rows)
+
     def visible_cells(self) -> np.ndarray:
-        """The obs rows not erased."""
+        """The obs rows not left out (erased, or by the Cell filter)."""
         n = self.adata.n_obs
-        return np.arange(n) if self.hidden is None else np.flatnonzero(~self.hidden)
+        out = self.left_out
+        return np.arange(n) if out is None else np.flatnonzero(~out)
 
     def reorder_samples(self, order: list[str]):
         """Puts the samples in this order: in the sample picker and side by side."""
@@ -834,6 +869,10 @@ class AppState:
         # Which hexagons are analysed and whether they're normalized
         # (hex_filter_controls.HexFilterControls), shared like the background genes.
         self.hex_filter = None
+        # Preprocessing -> Cell filter (cell_filter_controls.CellFilterControls) and ->
+        # Highly variable genes (hvg_controls.HVGControls).
+        self.cell_filter = None
+        self.hvg = None
         # Called with each new celltyping.CellTypingResult (e.g. to refresh the Cell types tab).
         self.celltype_listeners: list = []
         # async (cluster_col) -> None: cell-types a clustering of the spatial data and

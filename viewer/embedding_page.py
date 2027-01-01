@@ -39,6 +39,7 @@ from .file_picker import ask_save_path
 from .group_de import GroupDEPanel
 from .h5ad_export import h5ad_save_controls
 from .layer_list import LayerList
+from .tooltips import with_tooltip
 from .version import print_exception
 
 #: obs column "Save as field" writes the selections to (or _2, _3... if the file has one)
@@ -77,7 +78,7 @@ def build_embedding_page(state, shared=None):
         """The obs rows to draw: the frame's sample (or all), without erased cells. None: all."""
         cells = shared.sample_cells() if shared is not None else None
         if cells is None:
-            return None if ds.hidden is None else ds.visible_cells()
+            return None if ds.left_out is None else ds.visible_cells()
         return cells
 
     def shared_message(text: str):
@@ -106,6 +107,12 @@ def build_embedding_page(state, shared=None):
     compute_on = pn.widgets.Select(name="Compute on", options=[_ALL_CELLS], value=_ALL_CELLS,
                                    sizing_mode="stretch_width",
                                    description="All cells, or only the cells of one lasso selection")
+    kept_only = pn.widgets.Checkbox(name="Fit on the kept cells only", value=True, margin=(4, 5))
+    kept_only_row, _ = with_tooltip(kept_only, (
+        "On: cells the Cell filter or the eraser leaves out don't shape the embedding; they're placed in it "
+        "afterwards (projected onto the PCA's axes; in UMAP and t-SNE, among their nearest kept cells), "
+        "hidden while left out, and shown where they belong if you bring them back. "
+        "Off: fit on every cell, left-out ones included."), icon_top=4)
     compute_heading = pn.Row(
         pn.pane.HTML("<b>Compute</b>", margin=(6, 5, 0, 5), styles={"font-size": "13px"}),
         pn.widgets.TooltipIcon(value=(
@@ -547,8 +554,15 @@ def build_embedding_page(state, shared=None):
             return
         if sel is not None:
             kw.update(cells=np.sort(sel.cells), name=sel.name)
-        count = len(sel.cells) if sel is not None else n
-        whose = f"the {count:,} cells of {html.escape(sel.name)}" if sel is not None else f"{n:,} cells"
+        kw["kept_only"] = kept_only.value
+        scope = np.asarray(sel.cells) if sel is not None else None
+        total = n if scope is None else len(scope)
+        left = 0 if ds.left_out is None else int(ds.left_out.sum() if scope is None else ds.left_out[scope].sum())
+        where = f" of {html.escape(sel.name)}" if sel is not None else ""
+        if left and kept_only.value:
+            whose = f"fit on the {total - left:,} kept cells{where}, the {left:,} left out placed in it"
+        else:
+            whose = f"the {total:,} cells{where}"
         try:
             async with busy.show(f"Computing {what}...", f"{whose}, {gene_filter.describe()}"
                                  + (f", {said}" if said else "")):
@@ -655,7 +669,7 @@ def build_embedding_page(state, shared=None):
             gene_filter = state.gene_filter.value
             try:
                 async with busy.show("Running Leiden clustering...",
-                                     f"on all {n:,} cells, resolution {leiden_resolution.value:g}, "
+                                     f"on {len(ds.visible_cells()):,} cells, resolution {leiden_resolution.value:g}, "
                                      f"{gene_filter.describe()}"):
                     col = await asyncio.to_thread(clustering.run_leiden, ds, leiden_resolution.value,
                                                   report=busy.step, gene_filter=gene_filter)
@@ -726,7 +740,7 @@ def build_embedding_page(state, shared=None):
         pn.pane.HTML("<b>Dragging on the plot</b>", margin=(6, 5, 0, 5), styles={"font-size": "13px"}),
         reset_btn, turntable_box,
         compute_heading,
-        compute_on,
+        compute_on, kept_only_row,
         pn.Row(pca_btn, umap_btn, tsne_btn, sizing_mode="stretch_width", margin=0),
         compute_status, params_card, point_size, opacity,
         title="Embedding", collapsed=False,
@@ -908,7 +922,7 @@ def build_embedding_page(state, shared=None):
             bokeh_pane=pn.pane.Bokeh(fig, sizing_mode="stretch_both"), header=header,
             embed_select=embed_select, dims=dims, comps=[comp_x, comp_y, comp_z],
             canvas_tools=canvas_tools, tool_state=tool_state, tool_hooks=tool_hooks,
-            reset_btn=reset_btn, compute_items=[compute_heading, compute_on, compute_row, compute_status, params_card],
+            reset_btn=reset_btn, compute_items=[compute_heading, compute_on, kept_only_row, compute_row, compute_status, params_card],
             turntable_items=[tt_direction, tt_seconds, pn.Row(tt_format, tt_button, sizing_mode="stretch_width",
                                                               margin=0), tt_status],
             display_items=[point_size, opacity], selections_card=selections_panel.card,

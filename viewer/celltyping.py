@@ -482,15 +482,17 @@ def _scoring_input(dataset, width: float | None, hex_filter, net: pd.DataFrame,
     """What cell typing scores: (units x genes AnnData - hexagonal bins `width` cell spacings
     wide, or the cells themselves if None - with every measured gene log-normalized, less
     the background genes; [(cell indices, HexBinning)] per sample or None; `net` matched to
-    this data's genes; positive markers measured per type; the types left; their marker genes)."""
+    this data's genes; positive markers measured per type; the types left; their marker genes;
+    the obs rows of the cells scored, or None for every cell or for hexagons). Cells left out
+    (erased, or by the Cell filter) aren't scored."""
     import anndata as ad
 
-    binnings = None
+    binnings = rows = None
     if width is not None:
         report(f"{clustering.hex_profile_verb(dataset)} within hexagonal bins ({width:g} cell spacings wide)")
         units, binnings = clustering.hex_profiles(dataset, width, None, hex_filter)
     else:
-        units = dataset.expression()
+        units, rows = dataset.analysis_expression()
     keep = ~clustering.background_genes(units, gene_filter)
     genes = list(np.asarray(units.var_names)[keep])
     scored = ad.AnnData(units.X if keep.all() else units.X[:, np.flatnonzero(keep)],
@@ -519,7 +521,16 @@ def _scoring_input(dataset, width: float | None, hex_filter, net: pd.DataFrame,
         )
     types = sorted(net["source"].unique())
     marker_genes = sorted(set(net.loc[net["weight"] > 0, "target"]))
-    return scored, binnings, net, measured, types, marker_genes
+    return scored, binnings, net, measured, types, marker_genes, rows
+
+
+def _to_cells(values: np.ndarray, rows: np.ndarray | None, n_obs: int, fill) -> np.ndarray:
+    """Per-cell values of the scored cells `rows` (None: every cell), `fill` for the others."""
+    if rows is None:
+        return values
+    out = np.full(n_obs, fill, dtype=values.dtype)
+    out[rows] = values
+    return out
 
 
 def annotate_clusters(dataset, cluster_col: str, net: pd.DataFrame, species: str,
@@ -546,9 +557,12 @@ def annotate_clusters(dataset, cluster_col: str, net: pd.DataFrame, species: str
 
     # What gets scored: hexagons for a hexagon clustering, else the cells themselves.
     width = dataset.hex_clusterings.get(cluster_col)
-    scored, binnings, net, measured, types, marker_genes = _scoring_input(
+    scored, binnings, net, measured, types, marker_genes, rows = _scoring_input(
         dataset, width, dataset.hex_cluster_filters.get(cluster_col), net, gene_filter, method, report)
-    unit_codes = codes if binnings is None else clustering.cells_to_bins(codes, binnings)
+    if rows is not None:  # cells left out since the clustering: not typed
+        codes = _to_cells(codes[rows], rows, len(codes), -1)
+        sizes = np.bincount(codes[codes >= 0], minlength=len(names))
+    unit_codes = (codes if rows is None else codes[rows]) if binnings is None else clustering.cells_to_bins(codes, binnings)
     unit_word = "hexagons" if width is not None else "cells"
     method_name = {v: k for k, v in METHODS.items()}[method]
     report(f"Scoring {len(types)} cell types in each of the {scored.n_obs:,} {unit_word} ({method_name})")
@@ -595,13 +609,14 @@ def annotate_clusters(dataset, cluster_col: str, net: pd.DataFrame, species: str
 
     column = f"{cluster_col}_celltype"
     label_of = {c.cluster: c.label for c in calls}
-    cell_labels = np.array([label_of.get(str(v)) if v == v else None for v in clusters.to_numpy()], dtype=object)
+    cell_labels = np.array([label_of.get(str(v)) if v == v and c >= 0 else None
+                            for v, c in zip(clusters.to_numpy(), codes)], dtype=object)
     present = sorted({c.label for c in calls} - {UNKNOWN}) + ([UNKNOWN] if UNKNOWN in label_of.values() else [])
     adata.obs[column] = pd.Categorical(cell_labels, categories=present)
 
     unit_labels = np.array([calls[c].label if c >= 0 else None for c in unit_codes], dtype=object)
     unit_conf = _percentile_confidence(unit_scores, unit_labels)
-    confidence = (unit_conf if binnings is None
+    confidence = (_to_cells(unit_conf, rows, adata.n_obs, np.nan) if binnings is None
                   else clustering.bins_to_cells(unit_conf, binnings, adata.n_obs, fill=np.nan))
     confidence_column = f"{column}_confidence"
     adata.obs[confidence_column] = confidence
@@ -631,7 +646,7 @@ def annotate_units(dataset, width: float | None, net: pd.DataFrame, species: str
 
     adata = dataset.adata
     method = ULM if method == ORA else method
-    scored, binnings, net, measured, types, _ = _scoring_input(
+    scored, binnings, net, measured, types, _, rows = _scoring_input(
         dataset, width, dataset.hex_filter, net, gene_filter, method, report)
     unit_word = "hexagons" if width is not None else "cells"
     method_name = {v: k for k, v in METHODS.items()}[method]
@@ -652,7 +667,8 @@ def annotate_units(dataset, width: float | None, net: pd.DataFrame, species: str
     unit_conf = _percentile_confidence(unit_scores, unit_labels)
 
     if binnings is None:
-        cell_labels, confidence = unit_labels, unit_conf
+        cell_labels = _to_cells(unit_labels, rows, adata.n_obs, None)
+        confidence = _to_cells(unit_conf, rows, adata.n_obs, np.nan)
     else:
         cell_labels = clustering.bins_to_cells(unit_labels, binnings, adata.n_obs)
         confidence = clustering.bins_to_cells(unit_conf, binnings, adata.n_obs, fill=np.nan)

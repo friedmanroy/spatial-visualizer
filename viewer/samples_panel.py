@@ -46,6 +46,8 @@ def remove_samples(loaded: Dataset, gone: list[str]) -> Dataset:
     ds.set_sample_column(col)
     if loaded.hidden is not None:
         ds.set_hidden(loaded.hidden[keep])
+    if loaded.filtered is not None:
+        ds.set_filtered(loaded.filtered[keep])
     return ds
 
 

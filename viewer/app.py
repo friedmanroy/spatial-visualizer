@@ -12,9 +12,11 @@ from .alignment_page import build_alignment_page
 from .busy_overlay import BusyOverlay
 from .de_dialog import DEDialog
 from .html_export_dialog import HtmlExportDialog
+from .hvg_controls import HVGControls
 from .embedding_page import build_embedding_page
 from .celltype_controls import CellTypingControls
 from .error_dialog import build_error_dialog
+from .cell_filter_controls import CellFilterControls
 from .gene_filter_controls import GeneFilterControls
 from .hex_filter_controls import HexFilterControls
 from .landing import build_landing
@@ -54,6 +56,8 @@ def build() -> pn.viewable.Viewable:
     state.celltyping = CellTypingControls(state.busy)
     state.gene_filter = GeneFilterControls()
     state.hex_filter = HexFilterControls()
+    state.cell_filter = CellFilterControls(state)
+    state.hvg = HVGControls(state)  # (listens to the gene filter from here on)
     state.settings_dialog = SettingsDialog()
     root = pn.Column(sizing_mode="stretch_both")
     # What's listening before the viewer's tabs are built: a rebuild drops what the old tabs added.

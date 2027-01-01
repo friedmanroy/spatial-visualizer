@@ -100,9 +100,9 @@ def build(dataset, pathways: dict, regions=None, regions_column: str | None = No
     _rename_unsafe_columns(obs, uns)
     X = dataset.counts if dataset.counts is not None else adata.X
     out = ad.AnnData(X=X, obs=obs, var=adata.var.copy(), obsm=dict(adata.obsm), uns=uns)
-    hidden = getattr(dataset, "hidden", None)
-    if hidden is not None:  # cells erased on the canvas are left out
-        report(f"Leaving out the {int(hidden.sum()):,} erased cells")
+    hidden = getattr(dataset, "left_out", None)
+    if hidden is not None:  # cells erased on the canvas, or left out by the Cell filter
+        report(f"Leaving out the {int(hidden.sum()):,} erased or filtered-out cells")
         out = out[~hidden].copy()
     return out
 

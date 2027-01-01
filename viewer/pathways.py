@@ -84,11 +84,18 @@ def score_pathway(dataset, pathway_name: str, pathways: dict) -> np.ndarray | No
         return None
     # Log-normalized expression, never adata.raw (score_genes' default when there is
     # one): the genes were matched against .var_names, and .raw often holds raw counts.
-    adata = dataset.expression()
+    # Only the cells not left out (erased, or by the Cell filter); the others get NaN.
+    adata, rows = dataset.analysis_expression()
     score_col = f"_pathway_score_{pathway_name}"
-    sc.tl.score_genes(adata, gene_list=list(genes), score_name=score_col, random_state=0, use_raw=False)
-    score = np.asarray(adata.obs[score_col].to_numpy(), dtype=np.float64)
-    del adata.obs[score_col]
+    if rows is None:
+        sc.tl.score_genes(adata, gene_list=list(genes), score_name=score_col, random_state=0, use_raw=False)
+        score = np.asarray(adata.obs[score_col].to_numpy(), dtype=np.float64)
+        del adata.obs[score_col]
+    else:  # a view: scored on a copy, as writing to it would copy it anyway
+        scored = sc.tl.score_genes(adata, gene_list=list(genes), score_name=score_col, random_state=0,
+                                   use_raw=False, copy=True)
+        score = np.full(dataset.adata.n_obs, np.nan)
+        score[rows] = scored.obs[score_col].to_numpy(dtype=np.float64)
     cache[pathway_name] = score
     return score
 

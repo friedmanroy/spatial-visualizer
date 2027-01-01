@@ -889,7 +889,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         leiden_status.object = ""
         gene_filter = state.gene_filter.value
         detail = (f"on hexagons with {leiden_width.value:g} {'µm' if hex_um else 'pts'} edges" if hexes
-                  else f"on all {dataset.adata.n_obs:,} cells") + (
+                  else f"on {len(dataset.visible_cells()):,} cells") + (
             f", resolution {leiden_resolution.value:g}, {gene_filter.describe()}")
         try:
             async with state.busy.show("Running Leiden clustering...", detail):

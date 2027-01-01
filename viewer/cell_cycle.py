@@ -67,12 +67,12 @@ def score_cell_cycle(dataset, report=_no_report) -> list[str]:
         raise ValueError(f"Too few cell-cycle marker genes ({len(s_genes)} S, {len(g2m_genes)} G2M; "
                          f"at least {MIN_GENES} of each are needed).")
     width = dataset.analysis_width
-    binnings = None
+    binnings = rows = None
     if width is not None:
         report(f"{clustering.hex_profile_verb(dataset)} within hexagonal bins")
         units, binnings = clustering.hex_profiles(dataset, width)
-    else:
-        units = dataset.expression()
+    else:  # cells left out (erased, or by the Cell filter) aren't scored
+        units, rows = dataset.analysis_expression()
     unit = units.uns.get("unit", "cells")
     report(f"Scoring {len(s_genes)} S and {len(g2m_genes)} G2M genes in {units.n_obs:,} {unit}")
     ctrl = min(len(s_genes), len(g2m_genes))
@@ -82,6 +82,10 @@ def score_cell_cycle(dataset, report=_no_report) -> list[str]:
         values = tmp.obs[name].to_numpy(dtype=np.float32)
         if binnings is not None:
             values = clustering.bins_to_cells(values, binnings, dataset.adata.n_obs, fill=np.float32(np.nan))
+        elif rows is not None:
+            full = np.full(dataset.adata.n_obs, np.nan, dtype=np.float32)
+            full[rows] = values
+            values = full
         scores[name] = values
     s, g2m = scores[S_SCORE], scores[G2M_SCORE]
     phase = np.where(s >= g2m, "S", "G2M").astype(object)

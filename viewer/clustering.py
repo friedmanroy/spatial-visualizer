@@ -44,12 +44,20 @@ class GeneFilter:
     #: leave out genes detected (> 0) in more than this fraction of the cells / hexagons
     #: being analysed; None = keep them
     max_detected: float | None = None
+    #: genes outside the Gene filter's ranges (cells detected in, total counts): left out too
+    excluded: frozenset = frozenset()
+    #: the highly variable genes chosen (Preprocessing -> Highly variable genes): PCA / Leiden
+    #: use these (less any left out) instead of finding their own; None = find their own
+    hvg: frozenset | None = None
 
     def describe(self) -> str:
         parts = (["mitochondrial"] if self.mito else []) + (["ribosomal"] if self.ribo else [])
         if self.max_detected is not None:
             parts.append(f"detected in >{self.max_detected:.0%}")
-        return ("without " + ", ".join(parts) + " genes") if parts else "all genes"
+        text = ("without " + ", ".join(parts) + " genes") if parts else "all genes"
+        if self.excluded:
+            text += f", without {len(self.excluded):,} genes outside the gene filter's ranges"
+        return text + (f", {len(self.hvg):,} highly variable genes" if self.hvg is not None else "")
 
 
 NO_FILTER = GeneFilter(mito=False)
@@ -72,6 +80,8 @@ def background_genes(adata, gene_filter: GeneFilter | None) -> np.ndarray:
         detected = (np.asarray((X > 0).sum(axis=0)).ravel() if sp.issparse(X)
                     else np.asarray((np.asarray(X) > 0).sum(axis=0)).ravel())
         out |= detected / adata.n_obs > gene_filter.max_detected
+    if gene_filter.excluded:
+        out |= np.isin(np.asarray(adata.var_names).astype(str), list(gene_filter.excluded))
     return out
 
 
@@ -161,7 +171,7 @@ def neighbors_graph(adata, n_pcs: int, n_neighbors: int, report=_no_report,
                     gene_filter: GeneFilter | None = None):
     """Returns a scaled HVG-subset copy of `adata` with PCA and a neighbor graph
     computed, leaving out the background genes `gene_filter` names. Also stores the PCA
-    on `adata.obsm['X_pca']`."""
+    on `adata.obsm['X_pca']` (unless `adata` is a view)."""
     hvg_mask = _analysis_genes(adata, report, gene_filter)
     unit = adata.uns.get("unit", "cells")  # hex_profiles' bins say "hexagons"
     report(f"Scaling the expression of {int(hvg_mask.sum()):,} genes in {adata.n_obs:,} {unit}")
@@ -170,7 +180,8 @@ def neighbors_graph(adata, n_pcs: int, n_neighbors: int, report=_no_report,
     n_comps = max(2, min(n_pcs, tmp.n_vars - 1, tmp.n_obs - 1))
     report(f"Computing PCA ({n_comps} components)")
     sc.pp.pca(tmp, n_comps=n_comps, svd_solver="arpack")
-    adata.obsm["X_pca"] = tmp.obsm["X_pca"]
+    if not adata.is_view:  # a view (the kept cells) would be copied whole to store it
+        adata.obsm["X_pca"] = tmp.obsm["X_pca"]
 
     n_neigh = max(2, min(n_neighbors, tmp.n_obs - 1))
     report(f"Building the neighbor graph ({n_neigh} neighbors per {unit[:-1]})")
@@ -211,7 +222,9 @@ def _analysis_genes(adata, report=_no_report, gene_filter: GeneFilter | None = N
     if keep.sum() < 2:
         raise ValueError("Leaving out the background genes leaves fewer than 2 genes - "
                          "relax the background-gene filter.")
-    if use_file_hvg and "highly_variable" in adata.var.columns:  # the file's own choice of genes
+    if gene_filter is not None and gene_filter.hvg is not None:  # chosen in the Highly variable genes dialog
+        hvg_mask = np.isin(np.asarray(adata.var_names).astype(str), list(gene_filter.hvg)) & keep
+    elif use_file_hvg and "highly_variable" in adata.var.columns:  # the file's own choice of genes
         hvg_mask = adata.var["highly_variable"].to_numpy(dtype=bool) & keep
     else:
         candidates = keep
@@ -239,12 +252,12 @@ def add_principal_components(dataset, n: int = N_LOAD_PCS, report=_no_report,
     scaled to unit variance; sparse data stays sparse (centered implicitly by the PCA), so
     this doesn't need a dense copy of a million-cell matrix."""
     width = dataset.analysis_width
-    binnings = None
+    binnings = rows = None
     if width is not None:
         report(f"{hex_profile_verb(dataset)} within hexagonal bins ({len(dataset.sample_ids)} sample(s))")
         units, binnings = hex_profiles(dataset, width)
     else:
-        units = dataset.expression()
+        units, rows = dataset.analysis_expression()
     genes = _analysis_genes(units, report, gene_filter)
     unit = units.uns.get("unit", "cells")
     report(f"Computing the first {n} principal components of {units.n_obs:,} {unit} ({int(genes.sum()):,} genes)")
@@ -256,8 +269,13 @@ def add_principal_components(dataset, n: int = N_LOAD_PCS, report=_no_report,
     columns = []
     for k in range(n_comps):
         col = f"PC{k + 1}"
-        values = scores[:, k] if binnings is None else bins_to_cells(scores[:, k], binnings, dataset.adata.n_obs,
-                                                                      fill=np.nan)
+        if binnings is not None:
+            values = bins_to_cells(scores[:, k], binnings, dataset.adata.n_obs, fill=np.nan)
+        elif rows is not None:  # cells left out (erased, or by the Cell filter): NaN
+            values = np.full(dataset.adata.n_obs, np.nan, dtype=np.float32)
+            values[rows] = scores[:, k]
+        else:
+            values = scores[:, k]
         dataset.remove_field(col)
         dataset.adata.obs[col] = values
         dataset.signed_fields.add(col)
@@ -304,9 +322,15 @@ def run_leiden(dataset, resolution: float, n_pcs: int = DEFAULT_N_PCS,
                gene_filter: GeneFilter | None = None) -> str:
     """Leiden-clusters the dataset's individual cells (their log-normalized expression,
     Dataset.expression) and stores the labels as a categorical obs column, returning that
-    column's name (one per resolution, so different runs can be compared)."""
+    column's name (one per resolution, so different runs can be compared). Cells left out
+    (erased, or by the Cell filter) aren't clustered and stay unlabeled."""
     col = leiden_column_name(resolution)
-    labels = _leiden_labels(dataset.expression(), resolution, n_pcs, n_neighbors, report, gene_filter)
+    units, rows = dataset.analysis_expression()
+    labels = _leiden_labels(units, resolution, n_pcs, n_neighbors, report, gene_filter)
+    if rows is not None:
+        full = np.full(dataset.adata.n_obs, None, dtype=object)
+        full[rows] = labels
+        labels = full
     _drop_derived_fields(dataset, col)
     dataset.adata.obs[col] = _as_categorical(labels)
     dataset.hex_clusterings.pop(col, None)

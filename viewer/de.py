@@ -228,8 +228,13 @@ def run(dataset, group_label: str, group_cells: np.ndarray, ref_label: str, ref_
         hex_width: float | None = None) -> DEResult:
     """Ranks the genes (background genes left out) differentially expressed between
     `group_cells` and `ref_cells` (obs indices) - cell by cell, or, given `hex_width`,
-    between the hexagons (that many cell spacings wide) each side's cells are pooled into."""
+    between the hexagons (that many cell spacings wide) each side's cells are pooled into.
+    Cells left out (erased, or by the Cell filter) aren't compared, even if a region holds them."""
     rng = np.random.default_rng(seed)
+    out = dataset.left_out
+    if out is not None:
+        group_cells = group_cells[~out[group_cells]]
+        ref_cells = ref_cells[~out[ref_cells]]
     keep = np.flatnonzero(~dataset.background_mask())
     if hex_width is None:
         unit, n_group_cells, n_ref_cells = "cells", 0, 0

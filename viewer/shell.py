@@ -181,7 +181,11 @@ class _Frame:
             self.dialogs["rename"] = Dialog("Rename samples", parts.rename_panel)
         self.dialogs.update({
             "save image": Dialog("Save image", *([parts.save_controls] if self.has_spatial else []), self.sc_save),
-            "gene filter": Dialog("Gene filter", state.gene_filter.layout),
+            "gene filter": Dialog("Gene filter", state.gene_filter.layout, width=520,
+                                  on_open=lambda: state.gene_filter.set_dataset(state.spatial)),
+            "cell filter": Dialog("Cell filter", state.cell_filter.layout, width=520,
+                                  on_open=state.cell_filter.show),
+            "hvg": Dialog("Highly variable genes", width=620, build=state.hvg.build, on_open=state.hvg.show),
             # Cell types are suggested for Leiden's clusters, as they're found: one dialog for both.
             "leiden": Dialog("Leiden clustering & cell types", *main.leiden_items, *main.typing_items, width=520),
             "de": Dialog("Differential expression", self.region_de_slot, main.group_de_card, width=520),
@@ -456,7 +460,8 @@ class _Frame:
             "Edit": ["Undo", "Redo"],
             "Gene sets": [*(["Cell type genes…"] if "Cell types" in d else []),
                           *(["Pathways…"] if "Pathways" in d else []), "Ligand–receptor pairs…"],
-            "Preprocessing": [*(["Hexagon size…"] if sp else []), "Gene filter…",
+            "Preprocessing": [*(["Hexagon size…"] if sp else []), "Gene filter…", "Cell filter…",
+                              "Highly variable genes…",
                               *(["Cell / hexagon filter…"] if sp and self.parts.hexes else [])],
             "Tools": [*(["Compute embedding (PCA / UMAP / t-SNE)…"] if sc else []),
                       "Leiden clustering…", *(["Align image…"] if "Align image" in d else [])],
@@ -537,6 +542,10 @@ class _Frame:
             self.open_panel("Display")
         elif item == "Gene filter…":
             self.dialogs["gene filter"].show()
+        elif item == "Cell filter…":
+            self.dialogs["cell filter"].show()
+        elif item == "Highly variable genes…":
+            self.dialogs["hvg"].show()
         elif item == "Cell / hexagon filter…":
             self.set_view(SPATIAL)
             self.open_panel("Hexagon filter")
