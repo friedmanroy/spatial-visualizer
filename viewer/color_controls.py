@@ -273,7 +273,7 @@ class ColorControls:
             # The values the colors are clipped at, each above its handle.
             range_labels = pn.pane.HTML("", visible=False, sizing_mode="stretch_width", height=16,
                                         margin=(0, _RIGHT_EDGE_MARGIN["Gene"] + _SLIDER_INSET, 0, _SLIDER_LEFT))
-            pathway_tip = pn.widgets.TooltipIcon(value=" ", visible=False, margin=(12, 0, 0, -2))
+            pathway_tip = pn.widgets.TooltipIcon(value=" ", visible=False, margin=(9, 0, 0, 2), align="start")  # (level with the select)
             self.channel_widgets[label] = dict(
                 gene=gene_input, gene_dropdown=gene_dropdown, pathway=pathway_select, cellcomm=cellcomm_value, cellcomm_browse=cellcomm_select,
                 cellcomm_search=cellcomm_search,
@@ -285,7 +285,7 @@ class ColorControls:
             channel_label = pn.pane.HTML(
                 f'<div style="color:{color};font-weight:bold;font-size:13px">'
                 f'● {_CHANNEL_NAME[label]}</div>',
-                width=_CHANNEL_LABEL_WIDTH, margin=(10, 0, 0, _INSET),
+                width=_CHANNEL_LABEL_WIDTH, margin=(8, 0, 0, _INSET),  # (level with the search box)
             )
             channel_blocks.append(
                 pn.Column(
@@ -382,7 +382,7 @@ class ColorControls:
                                           end=200, step=1, width=110, margin=(2, 5, 2, _INSET))
         keep_filled(self.cc_own)
         self.cc_status = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 5, 6, _INSET), styles=HINT_STYLE)
-        method_row, _ = with_tooltip(self.cc_method, cellcomm.SCORE_HELP, icon_top=30, sizing_mode="stretch_width")
+        method_row, _ = with_tooltip(self.cc_method, cellcomm.SCORE_HELP, sizing_mode="stretch_width")
         direction_row, _ = with_tooltip(
             self.cc_direction,
             "Receiving: a cell's own receptor, against the ligand of its neighbors. Sending: its own "
@@ -391,7 +391,7 @@ class ColorControls:
             self.cc_k,
             "How many nearest cells - or, with hexagons drawn, nearest hexagons - make up each one's "
             "neighborhood. k hexagons cover more tissue than k cells. Each sample's cells only have "
-            "neighbors in the same sample.", icon_top=30)
+            "neighbors in the same sample.")
         nbhd_row, _ = with_tooltip(
             self.cc_nbhd,
             "Which cells (or hexagons) are a cell's neighbors: its k nearest, or every one whose center is "
@@ -402,12 +402,12 @@ class ColorControls:
             f"Neighbors are the cells - or, with hexagons drawn, hexagon centers - this near. About "
             f"{_DEFAULT_RADIUS_UM:g} µm suits secreted signals; a cell diameter or two (10-20 µm) contact-"
             "dependent ones. One with no neighbors this near scores 0. Each sample's cells only have neighbors "
-            "in the same sample.", icon_top=30)
+            "in the same sample.")
         species_row, _ = with_tooltip(
             self.cc_species,
             "Which CellChatDB ligand-receptor pairs are offered, guessed from how the dataset's genes are "
             f"written. Each species' pairs are downloaded the first time they're needed ({lr_db.SOURCE_NOTE}) "
-            "and kept in the cache folder.", icon_top=30)
+            "and kept in the cache folder.")
         self_row, _ = with_tooltip(
             self.cc_self, "Counts each cell (or hexagon) among its own neighbors, so a cell expressing both "
             "the ligand and the receptor scores too (autocrine signaling).")
@@ -416,8 +416,7 @@ class ColorControls:
             "How many of a cell's nearest cells (or hexagons), itself included, its own receptor - or, "
             "sending, ligand - is averaged over, subunit by subunit, before a complex's subunits are "
             "combined. 1: the cell alone, so a complex needs all its subunits detected in that cell - "
-            "sparse in low-count data. Higher values fill that in, at the cost of single-cell detail.",
-            icon_top=30)
+            "sparse in low-count data. Higher values fill that in, at the cost of single-cell detail.")
         self.cellcomm_box = pn.Column(
             method_row, direction_row, nbhd_row, pn.Row(k_row, radius_row, species_row, margin=0),
             pn.Row(own_row, margin=0), self_row,

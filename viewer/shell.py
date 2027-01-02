@@ -111,7 +111,7 @@ class _Frame:
         self.parts, self.state = parts, state
         self.has_spatial = parts is not None
         self._main_view = SPATIAL if self.has_spatial else SINGLE_CELL  # (whose panels are remembered)
-        self.message = pn.pane.HTML("", margin=(0, 10))
+        self.message = pn.pane.HTML("", margin=(0, 10), align="center")
         self.view = SPATIAL if self.has_spatial else SINGLE_CELL
         # The Single cell view: its builder (None: not offered), and its parts once built.
         self._build_sc, self.sc = single_cell, None
@@ -128,7 +128,7 @@ class _Frame:
         self._last_tool = {}
         self.tool_options = pn.Row(margin=0, styles={"flex-wrap": "nowrap"})
         self.tool_name = pn.pane.HTML("", margin=(0, 6, 0, 10), styles={"white-space": "nowrap", "font-size": "13px"})
-        self.tool_hint = pn.pane.HTML("", margin=(0, 10), styles={"white-space": "nowrap"})
+        self.tool_hint = pn.pane.HTML("", margin=(0, 10), align="center", styles={"white-space": "nowrap"})
         state.history.listeners.append(self._on_history)
         if self.has_spatial:
             self.samples = parts
@@ -248,7 +248,7 @@ class _Frame:
         self.tool_bar = pn.Row(self.tool_name, self.tool_options, height=36, sizing_mode="stretch_width", margin=0,
                                styles={**_BAR_STYLES, "flex-wrap": "nowrap", "overflow-x": "auto",
                                        "overflow-y": "hidden"})
-        self.sc_header = pn.Column(sizing_mode="stretch_width", margin=0, visible=not self.has_spatial)
+        self.sc_header = pn.Column(sizing_mode="stretch_width", margin=0, align="center", visible=not self.has_spatial)
         status = pn.Row(self.tool_hint, *([parts.plot_header] if self.has_spatial else []), self.sc_header,
                         self.message,
                         *([parts.save_figure_status] if self.has_spatial else []),
@@ -804,8 +804,10 @@ class _Frame:
             finally:
                 sync["quiet"] = False
 
-        # Range changes made here (zoom buttons, Reset view) don't reach on_range: these call it.
+        # Range changes made here (zoom buttons, Reset view, a sample fit in view) don't reach
+        # on_range: these call it.
         self._show_view_box = show_box
+        parts.hooks["fitted"] = show_box
 
         def on_range(attr, old, new):
             doc = fig.document or pn.state.curdoc

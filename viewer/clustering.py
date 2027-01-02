@@ -253,6 +253,16 @@ def add_principal_components(dataset, n: int = N_LOAD_PCS, report=_no_report,
     this doesn't need a dense copy of a million-cell matrix."""
     width = dataset.analysis_width
     binnings = rows = None
+    from . import embeddings
+    if width is None and embeddings.PCA_KEY not in dataset.adata.obsm:
+        # Of the cells, with no PCA in the file: the Single cell view's full PCA, kept in
+        # obsm['X_pca'] (so that view opens on it without computing another); the first `n`
+        # are the fields. Fit on the same cells and genes, scaled the same way, as below.
+        report(f"Computing the principal components of {dataset.adata.n_obs:,} cells")
+        key = embeddings.compute_pca(dataset, report, gene_filter, n_comps=max(n, embeddings.N_PCS))
+        scores = np.asarray(dataset.adata.obsm[key], dtype=np.float32)
+        rows = dataset.analysis_cells()
+        return _pc_fields(dataset, scores if rows is None else scores[rows], None, rows, n)
     if width is not None:
         report(f"{hex_profile_verb(dataset)} within hexagonal bins ({len(dataset.sample_ids)} sample(s))")
         units, binnings = hex_profiles(dataset, width)
@@ -265,9 +275,14 @@ def add_principal_components(dataset, n: int = N_LOAD_PCS, report=_no_report,
     sc.pp.scale(tmp, zero_center=not sp.issparse(tmp.X), max_value=10)
     n_comps = max(1, min(n, tmp.n_vars - 1, tmp.n_obs - 1))
     sc.pp.pca(tmp, n_comps=n_comps, svd_solver="arpack")
-    scores = tmp.obsm["X_pca"].astype(np.float32)
+    return _pc_fields(dataset, tmp.obsm["X_pca"].astype(np.float32), binnings, rows, n_comps)
+
+
+def _pc_fields(dataset, scores: np.ndarray, binnings, rows, n: int) -> list[str]:
+    """Adds the first `n` columns of `scores` (rows: the hexagons of `binnings`, the cells
+    `rows`, or every cell) as obs columns PC1, PC2... and returns their names."""
     columns = []
-    for k in range(n_comps):
+    for k in range(min(n, scores.shape[1])):
         col = f"PC{k + 1}"
         if binnings is not None:
             values = bins_to_cells(scores[:, k], binnings, dataset.adata.n_obs, fill=np.nan)

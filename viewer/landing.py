@@ -217,7 +217,8 @@ def build_landing(state, on_ready) -> pn.viewable.Viewable:
                     "neighborhood radii use it. Filled in when the file says (Xenium, Visium scale factors, "
                     "Open-ST / spacemake puck variables); check it against the spot / cell spacing below.")
     keep_filled(scale_input)
-    scale_unknown = pn.widgets.Checkbox(name=scale_mod.UNKNOWN, value=True, margin=(32, 5, 5, 15))
+    # (Level with the input's box: its top margin + label + half of the box less half the checkbox line.)
+    scale_unknown = pn.widgets.Checkbox(name=scale_mod.UNKNOWN, value=True, margin=(29, 5, 5, 15))
     scale_hint = hint()
     scale_box = pn.Column(pn.Row(scale_input, scale_unknown, margin=0), scale_hint, margin=0, visible=False)
 

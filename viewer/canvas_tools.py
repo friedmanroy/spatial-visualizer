@@ -10,6 +10,8 @@ active tool means with it: draw, grow or cut a region, erase the cells inside, a
 from __future__ import annotations
 
 import html
+import json
+import time
 from typing import Callable
 
 import numpy as np
@@ -18,7 +20,7 @@ from bokeh.events import DoubleTap, SelectionGeometry, Tap
 from bokeh.models import (BoxSelectTool, BoxZoomTool, ColumnDataSource, CustomJS, LassoSelectTool,
                           PanTool, PointDrawTool, PolySelectTool, WheelZoomTool)
 
-from . import alignment, embeddings, themes
+from . import alignment, embeddings, shapes, themes
 from .colors import GRAY_RGBA
 from .regions import cells_in_polygon
 from .state import ALL_SAMPLES
@@ -501,7 +503,7 @@ class EmbeddingTools(CanvasTools):
                  self._use_rotate, deactivate=lambda: self.ctx.set_rotate(False), blocked=only_3d),
             *self.base_tools(),
             *self.region_tools(),
-            self.field_tool(),
+            # self.field_tool(),  (left out for now)
             self.export_tool(),
             self.eraser_tool(),
         ]
@@ -547,6 +549,20 @@ class SpatialTools(CanvasTools):
         self.text_draw = PointDrawTool(renderers=[self.text_renderer], add=False, drag=True,
                                        description="Text")
         fig.add_tools(self.text_draw)
+        # All samples side by side: every sample's labels, where its cells are drawn (shown only).
+        self.grid_text_source = ColumnDataSource({"x": [], "y": [], "text": [], "size": [], "color": []})
+        fig.text("x", "y", text="text", source=self.grid_text_source, text_color="color", text_font_size="size",
+                 text_align="left", text_baseline="middle", text_font_style="bold")
+        # Typing into a label on the canvas, with a cursor: a text box laid over the label in the
+        # browser (_TEXT_EDIT_JS). Set here to open it on a label ({"index": [i]}) or close it
+        # ({"index": []}); set there, with a "reason", when it closes (Enter, Esc, a click away).
+        self.text_edit = ColumnDataSource({"index": [], "n": [], "reason": [], "select_all": []})
+        self.text_edit.js_on_change("data", CustomJS(
+            args={"fig": fig, "src": self.text_source, "edit": self.text_edit, "bg": themes.color("canvas")},
+            code=_TEXT_EDIT_JS))
+        self.text_edit.on_change("data", self._on_text_edit)
+        self._edit_n = 0
+        self._edit_closed_at = 0.0  # when a click away last closed the text box (time.monotonic)
         self.texts: dict[str, list] = {}  # sample -> [(x, y, text, size px, color)]
         # The selected label, kept here: a click on empty canvas adds a label (selected from
         # Python) while Bokeh deselects in the browser, and that can arrive second.
@@ -567,9 +583,13 @@ class SpatialTools(CanvasTools):
             w.param.watch(held(self._on_text_style), "value")
         self.text_delete.on_click(held(lambda e: self._delete_text()))
         # -- wand
-        self.reach = pn.widgets.FloatInput(value=3.0, start=0.5, end=10, step=0.5, width=70,
-                                           description="How far apart (in cell spacings) cells of the same "
-                                                       "value can be and still be picked together", **_SMALL)
+        self.reach = pn.widgets.FloatInput(value=3.0, start=0.5, end=10, step=0.5, width=70, **_SMALL)
+        self.reach_tip = pn.widgets.TooltipIcon(
+            value="How far the wand spreads from the clicked cell, in cell spacings. Cells with the same value "
+                  "are picked together when each is within this distance of another picked one, so the "
+                  "region grows across the connected patch. Higher values bridge small gaps (a cell or two of "
+                  "another value); lower ones keep to tightly packed cells.",
+            margin=(11, 6, 0, 0), align="start")
         # -- brush and move (dragging in the browser, sent here when the mouse is let go)
         self.erase_mode.options = [LASSO_ERASE, BRUSH]
         self.brush_size = pn.widgets.IntInput(value=24, start=4, end=120, step=2, width=64, visible=False,
@@ -588,17 +608,209 @@ class SpatialTools(CanvasTools):
 
         self.brush_size.param.watch(held(on_brush_size), "value")
         from bokeh.events import Pan, PanEnd, PanStart
+        # (text_edit isn't used while dragging: named here so the browser gets it, with its callback.)
         args = {"fig": fig, "path": self.drag_path, "done": self.drag_done, "state": self.drag_state,
-                "src": self.ctx.source}
+                "src": self.ctx.source, "text_edit": self.text_edit}
         fig.js_on_event(PanStart, CustomJS(args=args, code=_DRAG_START_JS))
         fig.js_on_event(Pan, CustomJS(args=args, code=_DRAG_MOVE_JS))
         fig.js_on_event(PanEnd, CustomJS(args=args, code=_DRAG_END_JS))
+        self._init_shapes(PanStart, Pan, PanEnd)
         self.move_note = pn.pane.HTML("<span style='font-size:12px'>Drag the sample to move it</span>",
                                       margin=(10, 6, 0, 8))
         self.load_annotations()
 
-    def tools(self) -> list[Tool]:
+    # -- shapes -------------------------------------------------------------------------
+    def _init_shapes(self, PanStart, Pan, PanEnd):
+        fig = self.fig
+        self.shapes: dict[str, list[dict]] = {}  # sample -> its shapes (shapes.py), in drawing order
+        self._shape_sel: int | None = None
+        patches = dict(line_color="line_color", line_width="line_width", fill_color="fill_color",
+                       fill_alpha="fill_alpha")
+        self.shape_source = ColumnDataSource(shapes.columns([]))
+        fig.patches("xs", "ys", source=self.shape_source, **patches)
+        # All samples side by side: every sample's shapes, where its cells are drawn (shown only).
+        self.grid_shape_source = ColumnDataSource(shapes.columns([]))
+        fig.patches("xs", "ys", source=self.grid_shape_source, **patches)
+        # The selected shape's transform box (drawn in the browser: shapes.REDRAW_JS)
+        self.shape_box = ColumnDataSource({"xs": [], "ys": []})
+        fig.multi_line("xs", "ys", source=self.shape_box, line_color="#1f77b4", line_width=1, line_dash="dashed")
+        self.shape_handles = ColumnDataSource({"x": [], "y": [], "marker": []})
+        fig.scatter("x", "y", source=self.shape_handles, marker="marker", size=9, fill_color="white",
+                    line_color="#1f77b4", line_width=1.5)
+        self.shape_state = ColumnDataSource({"shapes": ["[]"], "sel": [-1], "on": [False],
+                                             "kind": [shapes.RECTANGLE], "color": ["#222222"]})
+        self.shape_done = ColumnDataSource({"action": [], "json": []})
+        self.shape_done.on_change("data", self._on_shape_done)
+        args = {"fig": fig, "src": self.shape_source, "state": self.shape_state, "handles": self.shape_handles,
+                "box": self.shape_box, "done": self.shape_done}
+        redraw = CustomJS(args=args, code=shapes.REDRAW_JS)
+        self.shape_state.js_on_change("data", redraw)
+        for rng in (fig.x_range, fig.y_range):  # (the turn handle stays 24 px out as the view zooms)
+            rng.js_on_change("start", redraw)
+            rng.js_on_change("end", redraw)
+        fig.js_on_event(PanStart, CustomJS(args=args, code=shapes.PAN_START_JS))
+        fig.js_on_event(Pan, CustomJS(args=args, code=shapes.PAN_JS))
+        fig.js_on_event(PanEnd, CustomJS(args=args, code=shapes.PAN_END_JS))
+        # options: what a drag draws, and the style of the next shape (or the selected one)
+        self.shape_kind = pn.widgets.RadioButtonGroup(options=shapes.KINDS, value=shapes.RECTANGLE,
+                                                      button_type="primary", button_style="outline",
+                                                      description="What a drag draws", **_SMALL)
+        default = themes.color("text") if themes.color("text").startswith("#") else "#222222"
+        self.shape_color = pn.widgets.ColorPicker(value=default, width=40, **_SMALL)
+        self.shape_width = pn.widgets.IntInput(value=2, start=1, end=20, width=60, description="Line width (px)",
+                                               **_SMALL)
+        self.shape_fill = pn.widgets.Checkbox(name="Fill", value=False, margin=(12, 6, 0, 8))
+        self.shape_delete = pn.widgets.Button(name="Delete shape", button_type="light", width=100, **_SMALL)
+        self.shape_delete.on_click(held(lambda e: self._delete_shape()))
+        self.shape_kind.param.watch(held(lambda e: self._push_shapes()), "value")
+        for w in (self.shape_color, self.shape_width, self.shape_fill):
+            w.param.watch(held(self._on_shape_style), "value")
+
+    def shapes_tool(self) -> Tool:
         def single_only():
+            return ("Show one sample to draw shapes (not all samples side by side)."
+                    if self.ctx.get_sample() == ALL_SAMPLES else None)
+
+        return Tool("shapes", "Shapes", ICONS["shapes"],
+                    "Drag to draw a shape. Click one to pick it, then drag it to move it, a square to stretch it "
+                    "or the round handle to turn it (Shift: keep its proportions / turn in 15° steps); "
+                    "Backspace deletes it",
+                    self._use_shapes, deactivate=self._end_shapes, blocked=single_only,
+                    options=[self.shape_kind, self.shape_color, self.shape_width, self.shape_fill,
+                             self.shape_delete])
+
+    def _use_shapes(self):
+        self._drag(None)
+        self._push_shapes(on=True)
+
+    def _end_shapes(self):
+        self._shape_sel = None
+        self._push_shapes(on=False)
+
+    def grid_shapes(self) -> list[dict]:
+        """With all samples side by side: each sample's shapes, moved to where its cells are drawn."""
+        if self.ctx.get_sample() != ALL_SAMPLES:
+            return []
+        offsets = self.dataset.sample_grid().offsets
+        return [shapes.moved(sh, float(offsets[sample][0]), float(offsets[sample][1]))
+                for sample, mine in self.shapes.items() if sample in offsets for sh in mine]
+
+    def _push_shapes(self, on: bool | None = None):
+        """Draws the sample's shapes, and tells the browser which is selected (its transform box)."""
+        sample = self.ctx.get_sample()
+        mine = self.shapes.get(sample, [])
+        if on is None:
+            on = self.ctx.active_tool() == "shapes"
+        on = on and sample != ALL_SAMPLES
+        if self._shape_sel is not None and (self._shape_sel >= len(mine) or not on):
+            self._shape_sel = None
+        self.shape_source.data = shapes.columns(mine)
+        self.grid_shape_source.data = shapes.columns(self.grid_shapes())
+        self.shape_state.data = {"shapes": [json.dumps(mine)], "sel": [-1 if self._shape_sel is None else
+                                                                       self._shape_sel],
+                                 "on": [bool(on)], "kind": [self.shape_kind.value],
+                                 "color": [str(self.shape_color.value)]}
+
+    def _set_shapes(self, labelled: str, new: list[dict]):
+        sample = self.ctx.get_sample()
+        before = list(self.shapes.get(sample, []))
+        if new == before:
+            return
+        self._store_shapes(sample, new)
+        self.history.record(labelled, lambda: self._put_shapes(sample, before), lambda: self._put_shapes(sample, new))
+
+    def _store_shapes(self, sample, new):
+        if new:
+            self.shapes[sample] = new
+        else:
+            self.shapes.pop(sample, None)
+        save_annotation(self.dataset, "shapes", self.shapes)
+
+    def _put_shapes(self, sample, new):
+        self._store_shapes(sample, new)
+        if sample == self.ctx.get_sample():
+            self._push_shapes()
+
+    def _select_shape(self, index: int | None):
+        self._shape_sel = index
+        mine = self.shapes.get(self.ctx.get_sample(), [])
+        if index is not None and index < len(mine):
+            sh = mine[index]
+            self._quiet_shape_style = True
+            try:
+                if sh["color"].startswith("#"):
+                    self.shape_color.value = sh["color"]
+                self.shape_width.value = int(round(sh["width"]))
+                self.shape_fill.value = sh["fill"]
+            finally:
+                self._quiet_shape_style = False
+        self._push_shapes()
+
+    def tap_shape(self, x: float, y: float):
+        """A click with the Shapes tool: picks the (topmost) shape clicked on, or none."""
+        mine = self.shapes.get(self.ctx.get_sample(), [])
+        hit = next((i for i in range(len(mine) - 1, -1, -1) if shapes.contains(mine[i], x, y)), None)
+        self._select_shape(hit)
+
+    def _on_shape_done(self, attr, old, new):
+        """A shape drawn, moved, stretched or turned - or deleted with Backspace - in the browser."""
+        if not new.get("action"):
+            return
+        action = new["action"][0]
+        try:
+            got = json.loads(new["json"][0])
+        except (ValueError, IndexError, TypeError):
+            return
+        sample = self.ctx.get_sample()
+        if sample == ALL_SAMPLES:
+            return
+        mine = list(self.shapes.get(sample, []))
+        with pn.io.hold():
+            if action == "new":
+                shape = shapes.clean({**got, "color": self.shape_color.value, "width": self.shape_width.value,
+                                      "fill": self.shape_fill.value})
+                if shape is None:
+                    return
+                self._set_shapes("draw shape", mine + [shape])
+                self._select_shape(len(mine))
+            elif action == "set" and 0 <= got.get("i", -1) < len(mine):
+                i = got["i"]
+                shape = shapes.clean({**mine[i], **{k: got[k] for k in ("cx", "cy", "w", "h", "angle") if k in got}})
+                if shape is None:
+                    return
+                mine[i] = shape
+                self._set_shapes("transform shape", mine)
+                self._select_shape(i)
+            elif action == "delete" and 0 <= got.get("i", -1) < len(mine):
+                del mine[got["i"]]
+                self._shape_sel = None
+                self._set_shapes("delete shape", mine)
+                self._push_shapes()
+
+    def _on_shape_style(self, event):
+        """Color, line width or fill changed: for the selected shape (and the next ones)."""
+        if getattr(self, "_quiet_shape_style", False):
+            return
+        i = self._shape_sel
+        mine = list(self.shapes.get(self.ctx.get_sample(), []))
+        if i is not None and i < len(mine):
+            mine[i] = {**mine[i], "color": str(self.shape_color.value), "width": float(self.shape_width.value or 1),
+                       "fill": bool(self.shape_fill.value)}
+            self._set_shapes("shape style", mine)
+        self._push_shapes()
+
+    def _delete_shape(self):
+        i = self._shape_sel
+        mine = list(self.shapes.get(self.ctx.get_sample(), []))
+        if i is None or i >= len(mine):
+            return
+        del mine[i]
+        self._shape_sel = None
+        self._set_shapes("delete shape", mine)
+        self._push_shapes()
+
+    def tools(self) -> list[Tool]:
+        def single_only():  # (Move sample's, left out for now)
             return ("Show one sample to move it (not all samples side by side)."
                     if self.ctx.get_sample() == ALL_SAMPLES else None)
 
@@ -608,26 +820,28 @@ class SpatialTools(CanvasTools):
             Tool("edit", "Edit outlines", ICONS["edit"],
                  "Press and hold on a region to show its corners, then drag them; Backspace deletes a corner",
                  self._use_edit, deactivate=self._end_edit),
-            self.field_tool(),
+            # self.field_tool(),  (left out for now)
             Tool("wand", "Wand", ICONS["wand"],
                  "Click a cell: the nearby cells with its value of the field shown become a region, or are "
                  "added to (Shift) or taken out of (Alt) the selected one",
-                 self._use_wand, options=[self.region_mode, self.target, _label("Reach"), self.reach]),
+                 self._use_wand, options=[self.region_mode, self.target, _label("Reach"), self.reach, self.reach_tip]),
             Tool("ruler", "Ruler", ICONS["ruler"], "Click two points to measure the distance between them",
                  self._use_pan, options=[self.ruler_note, self.ruler_clear], deactivate=self._end_ruler),
             Tool("text", "Text", ICONS["text"],
                  "Click to place a label; drag one to move it; click one to change it; Backspace deletes it",
                  self._use_text, deactivate=self._end_text,
                  options=[self.text_input, self.text_size, self.text_color, self.text_delete]),
+            self.shapes_tool(),
             self.export_tool(),
             Tool("eraser", "Eraser", ICONS["eraser"],
                  "Lasso: drag around cells to erase them. Brush: paint over them. Erased cells are left out "
                  "everywhere, exports included",
                  self._use_eraser, deactivate=self._end_drag,
                  options=[self.erase_mode, self.brush_size, self.erase_note, self.unerase], group_start=True),
-            Tool("move", "Move sample", ICONS["move"], "Drag the sample to move its cells (saved with the file, "
-                 "and in the .h5ad export)", self._use_move, deactivate=self._end_drag,
-                 options=[self.move_note], blocked=single_only),
+            # Move sample, left out for now:
+            # Tool("move", "Move sample", ICONS["move"], "Drag the sample to move its cells (saved with the "
+            #      "file, and in the .h5ad export)", self._use_move, deactivate=self._end_drag,
+            #      options=[self.move_note], blocked=single_only),
         ]
 
     # -- edit outlines -------------------------------------------------------------------
@@ -650,6 +864,8 @@ class SpatialTools(CanvasTools):
             self.measure(x, y)
         elif tool == "text":
             self.tap_text(x, y)
+        elif tool == "shapes":
+            self.tap_shape(x, y)
 
     def wand(self, x: float, y: float):
         from scipy.sparse import coo_matrix
@@ -759,19 +975,50 @@ class SpatialTools(CanvasTools):
 
     def _end_text(self):
         self.fig.toolbar.active_multi = None
+        self._close_text_box()
         self._select_text(None)
+
+    def _edit_text(self, index: int, select_all: bool = False):
+        """Opens the text box on label `index` of the sample shown, to type into it."""
+        self._edit_n += 1
+        self.text_edit.data = {"index": [index], "n": [self._edit_n], "reason": [""], "select_all": [select_all]}
+
+    def _close_text_box(self):
+        """Closes the text box, keeping what was typed."""
+        self.text_edit.data = {"index": [], "n": [], "reason": [], "select_all": []}
+
+    def _on_text_edit(self, attr, old, new):
+        reason = (new.get("reason") or [""])[0]
+        if reason == "blur":
+            self._edit_closed_at = time.monotonic()
 
     def _select_text(self, index: int | None):
         self._text_sel = index
         self.text_source.selected.indices = [] if index is None else [index]
 
+    @staticmethod
+    def _text_columns(labels) -> dict:
+        return {"x": [t[0] for t in labels], "y": [t[1] for t in labels], "text": [t[2] for t in labels],
+                "size": [f"{t[3]}px" for t in labels], "color": [t[4] for t in labels]}
+
+    def grid_texts(self) -> list[tuple]:
+        """With all samples side by side: each sample's labels, moved to where its cells are drawn."""
+        if self.ctx.get_sample() != ALL_SAMPLES:
+            return []
+        offsets = self.dataset.sample_grid().offsets
+        out = []
+        for sample, labels in self.texts.items():
+            if sample in offsets:
+                dx, dy = (float(v) for v in offsets[sample][:2])
+                out += [(x + dx, y + dy, *rest) for x, y, *rest in labels]
+        return out
+
     def show_texts(self):
         mine = self.texts.get(self.ctx.get_sample(), [])
         self._quiet = True
         try:
-            self.text_source.data = {"x": [t[0] for t in mine], "y": [t[1] for t in mine],
-                                     "text": [t[2] for t in mine], "size": [f"{t[3]}px" for t in mine],
-                                     "color": [t[4] for t in mine]}
+            self.text_source.data = self._text_columns(mine)
+            self.grid_text_source.data = self._text_columns(self.grid_texts())
         finally:
             self._quiet = False
 
@@ -794,23 +1041,32 @@ class SpatialTools(CanvasTools):
     def escape(self):
         super().escape()
         self._select_text(None)
+        if self._shape_sel is not None:
+            self._select_shape(None)
         self.ruler_start.data = {"x": [], "y": []}
 
     def tap_text(self, x: float, y: float):
-        """A click with the Text tool: select the label clicked on, or add one there."""
+        """A click with the Text tool: select the label clicked on (type into it, if it was
+        selected already), or add one there and type into it."""
         hit = self._label_at(x, y)
         if hit is not None:
+            if hit == self._text_sel:
+                self._edit_text(hit)
+                return
             self._select_text(hit)
             self._on_text_select(None, None, [hit])
             return
+        if time.monotonic() - self._edit_closed_at < 0.8:
+            return  # (the click that ended typing into a label, not one for a new label)
         labels = list(self.texts.get(self.ctx.get_sample(), []))
         labels.append((float(x), float(y), self.text_input.value_input or self.text_input.value or "Text",
                        int(self.text_size.value or 16),
                        str(self.text_color.value)))
         self._set_texts(labels, "text")
         self.show_texts()
-        # Selected, so the text box (and size, color) change it from here.
+        # Selected, so the text box (and size, color) change it from here; typed into at once.
         self._select_text(len(labels) - 1)
+        self._edit_text(len(labels) - 1, select_all=True)
 
     def _on_text_change(self, attr, old, new):
         """A label dragged, or deleted with Backspace, in the browser."""
@@ -824,6 +1080,15 @@ class SpatialTools(CanvasTools):
             labels.append((float(d["x"][i]), float(d["y"][i]), str(d["text"][i]),
                            int(size) if size.isdigit() else 16, str(d["color"][i])))
         self._set_texts(labels, "text")
+        i = self._text_sel
+        if i is not None and i >= len(labels):  # (deleted: its text was typed away)
+            self._select_text(None)
+        elif i is not None and labels[i][2] != self.text_input.value:  # typed on the canvas
+            self._quiet_style = True
+            try:
+                self.text_input.param.update(value=labels[i][2], value_input=labels[i][2])
+            finally:
+                self._quiet_style = False
 
     def _set_texts(self, labels, label: str, merge=None):
         sample = self.ctx.get_sample()
@@ -982,8 +1247,11 @@ class SpatialTools(CanvasTools):
     def on_sample_change(self):
         """The sample shown changed: its texts, measurements and export area are drawn."""
         with pn.io.hold():
+            self._close_text_box()
             self._select_text(None)
             self.show_texts()
+            self._shape_sel = None
+            self._push_shapes()
             self.show_rulers()
             self.show_export_box()
             self.refresh_targets()
@@ -994,17 +1262,99 @@ class SpatialTools(CanvasTools):
         self.texts = {s: [tuple(t) for t in v] for s, v in saved.get("texts", {}).items()
                       if s in self.dataset.sample_ids}
         self.boxes = {s: tuple(v) for s, v in saved.get("export_boxes", {}).items()}
+        self.shapes = {s: [c for c in (shapes.clean(sh) for sh in v) if c is not None]
+                       for s, v in saved.get("shapes", {}).items() if s in self.dataset.sample_ids}
         self.on_sample_change()
 
     def figure_extras(self, spec):
         """Adds the texts, measurements and export area of the sample shown to a FigureSpec."""
         sample = self.ctx.get_sample()
-        spec.texts = list(self.texts.get(sample, []))
+        spec.texts = list(self.texts.get(sample, [])) + self.grid_texts()
+        spec.shapes = [(*shapes.outline(sh), sh["color"], sh["width"], sh["fill"])
+                       for sh in self.shapes.get(sample, []) + self.grid_shapes()]
         spec.rulers = [(a, b, c, e, self.ruler_label(a, b, c, e)) for s, a, b, c, e in self.rulers if s == sample]
         box = self.export_box()
         if box is not None:
             spec.box, spec.exact = box, True
 
+
+#: The text box laid over a label to type into it (SpatialTools.text_edit): opened on the label
+#: at data.index, over it in the page and following it as the view moves. Typing shows in it;
+#: Enter or a click away keeps what was typed (into the label's row of `src`, which Python gets),
+#: Esc drops it. A label whose text is typed away is deleted.
+_TEXT_EDIT_JS = """
+const S = window._svTextEd || (window._svTextEd = {el: null});
+const d = edit.data;
+const reason = d.reason && d.reason.length ? d.reason[0] : '';
+if (reason) return;  // (set below, as the box closed)
+
+function close(why, keep) {
+    const el = S.el;
+    if (!el) return;
+    S.el = null;
+    cancelAnimationFrame(S.raf);
+    el.remove();
+    const v = el.value, i = S.i;
+    if (keep && v !== S.orig && i < src.data.text.length) {
+        const data = {};
+        for (const k of Object.keys(src.data)) data[k] = Array.from(src.data[k]);
+        if (v.trim() === '') {
+            for (const k of Object.keys(data)) data[k].splice(i, 1);
+        } else {
+            data.text[i] = v;
+        }
+        src.data = data;
+    }
+    if (why) edit.data = {index: [], n: [], reason: [why], select_all: []};
+}
+
+if (!d.index.length) { close('', true); return; }
+close('', true);  // (another label's)
+const i = d.index[0];
+const pv = fig.document && fig.document.views_manager && fig.document.views_manager.find_one(fig);
+if (!pv || i >= src.data.text.length) return;
+const text = String(src.data.text[i]);
+const size = parseFloat(src.data.size[i]) || 16;
+const color = String(src.data.color[i]);
+const font = `bold ${size}px helvetica, arial, sans-serif`;
+const ctx = document.createElement('canvas').getContext('2d');
+ctx.font = font;
+const minWidth = ctx.measureText(text).width;  // covers the label it's over, as typed text shrinks
+const h = Math.round(size * 1.3);
+const el = document.createElement('input');
+el.type = 'text';
+el.value = text;
+el.spellcheck = false;
+Object.assign(el.style, {
+    position: 'fixed', zIndex: '10000', font, color, caretColor: color, background: bg,
+    border: 'none', outline: `1px dashed ${color}`, padding: '0 2px', margin: '0',
+    height: h + 'px', lineHeight: h + 'px', boxSizing: 'content-box',
+});
+const fit = () => { el.style.width = Math.ceil(Math.max(minWidth, ctx.measureText(el.value).width) + 4) + 'px'; };
+const place = () => {
+    if (S.el !== el) return;
+    const r = pv.canvas_view.el.getBoundingClientRect();
+    const sx = pv.frame.x_scale.compute(src.data.x[i]), sy = pv.frame.y_scale.compute(src.data.y[i]);
+    el.style.left = (r.left + sx - 2) + 'px';
+    el.style.top = (r.top + sy - h / 2) + 'px';
+    S.raf = requestAnimationFrame(place);  // follows the label as the view is panned or zoomed
+};
+const stop = (e) => e.stopPropagation();  // (Bokeh's keys and drags stay out of it)
+el.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); close('enter', true); }
+    else if (e.key === 'Escape') { e.preventDefault(); close('escape', false); }
+});
+for (const t of ['keyup', 'keypress', 'pointerdown', 'mousedown', 'wheel']) el.addEventListener(t, stop);
+el.addEventListener('input', fit);
+el.addEventListener('blur', () => { if (S.el === el) close('blur', true); });
+S.el = el; S.i = i; S.orig = text;
+fit();
+document.body.appendChild(el);
+place();
+el.focus();
+if (d.select_all && d.select_all[0]) el.select(); else el.setSelectionRange(text.length, text.length);
+"""
 
 #: Brush and move are drawn in the browser while dragging (no round trip per mouse move);
 #: what was done is sent once the mouse is let go.

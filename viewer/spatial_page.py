@@ -302,7 +302,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         styles=_HINT_STYLE, sizing_mode="stretch_width", margin=(0, 5, 4, 25),
     )
     bokeh_pane = pn.pane.Bokeh(fig, sizing_mode="stretch_both")
-    plot_header = pn.pane.HTML("", sizing_mode="stretch_width", margin=(6, 10, 0, 10),
+    plot_header = pn.pane.HTML("", sizing_mode="stretch_width", margin=(0, 10), align="center",
                                styles={"font-size": "14px", "line-height": "1.5"})
 
     n_samples = len(dataset.sample_ids)
@@ -342,7 +342,8 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
     add_panel = pn.Column(add_picker, add_name, pn.Row(add_go, add_cancel, margin=0), add_status,
                           sizing_mode="stretch_width", margin=(0, 0, 6, 0))
     # Set by the frame (shell.py), which shows these panels in dialogs: closes one by name.
-    hooks = {"close": lambda name: None, "message": lambda text: None, "open": lambda name: None}
+    hooks = {"close": lambda name: None, "message": lambda text: None, "open": lambda name: None,
+             "fitted": lambda: None}  # fitted: the view was fit to a sample (the frame's View box follows)
     # The tool picked in the frame's tool column (canvas_tools); set by the frame.
     tool_state = {"active": "pan"}
     # One name box per sample, under the buttons while open.
@@ -1049,6 +1050,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
         fig.x_range.update(start=float(x0), end=float(x1))
         # The y axis points down (y_range.flipped): its range runs from the bottom up.
         fig.y_range.update(start=float(y1), end=float(y0))
+        hooks["fitted"]()
 
     def refit_grid() -> bool:
         """Lays all samples out in as many columns as suit the plot's shape; whether
@@ -1069,6 +1071,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
             with pn.io.hold():
                 fit_view(ALL_SAMPLES)
                 regions_panel.refresh()
+                canvas_tools.show_texts()  # (each sample's labels move with its cells)
                 redraw_full(ALL_SAMPLES)
 
     def on_plot_resize(attr, old, new):
@@ -1111,8 +1114,7 @@ def build_spatial_page(state) -> pn.viewable.Viewable:
             set_binning_quietly(False)
         async with busy_if_slow(event.new, f"Drawing {event.new}..."):
             with pn.io.hold():
-                if ALL_SAMPLES in (event.old, event.new):
-                    fit_view(event.new)
+                fit_view(event.new)  # each sample opens fitted in the view, as Reset view does
                 update_bg_image()
                 update_bin_width_note()
                 update_hex_filter_info()

@@ -112,7 +112,7 @@ def build_embedding_page(state, shared=None):
         "On: cells the Cell filter or the eraser leaves out don't shape the embedding; they're placed in it "
         "afterwards (projected onto the PCA's axes; in UMAP and t-SNE, among their nearest kept cells), "
         "hidden while left out, and shown where they belong if you bring them back. "
-        "Off: fit on every cell, left-out ones included."), icon_top=4)
+        "Off: fit on every cell, left-out ones included."))
     compute_heading = pn.Row(
         pn.pane.HTML("<b>Compute</b>", margin=(6, 5, 0, 5), styles={"font-size": "13px"}),
         pn.widgets.TooltipIcon(value=(

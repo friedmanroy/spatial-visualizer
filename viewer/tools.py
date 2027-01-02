@@ -32,6 +32,7 @@ ICONS = {name: _SVG.format(body) for name, body in {
     "wand": '<path d="M4 20 15 9"/><path d="M15 3v3M19 7h2M18 4l1.5-1.5M10 5l1 1M19 12l1 1"/>',
     "ruler": '<path d="M3 17 17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>',
     "text": '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>',
+    "shapes": '<rect x="3" y="3" width="10" height="10" rx="1"/><circle cx="16" cy="16" r="5"/>',
     "export": '<path d="M6 2v16h16"/><path d="M2 6h16v16"/>',
     "eraser": '<path d="M16 3l5 5-11 11H5l-3-3z"/><path d="M9 21h12M7.5 10.5l6 6"/>',
     "move": '<path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/>',

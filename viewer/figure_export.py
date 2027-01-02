@@ -24,9 +24,10 @@ from matplotlib import patheffects
 from matplotlib.cm import ScalarMappable
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import PolyCollection
-from matplotlib.colors import ListedColormap, Normalize
+from matplotlib.colors import ListedColormap, Normalize, to_rgba
 from matplotlib.figure import Figure
 from matplotlib.patches import Patch
+from matplotlib.patches import Polygon as MplPolygon
 from matplotlib.transforms import blended_transform_factory, offset_copy
 
 #: the map's shorter side (inches); legends etc. are added outside it
@@ -79,6 +80,8 @@ class FigureSpec:
     um_per_unit: float | None = None
     #: text labels placed on the canvas (the Text tool): (x, y, text, font size in px, color)
     texts: list[tuple[float, float, str, float, str]] = field(default_factory=list)
+    #: shapes (the Shapes tool): (outline xs, outline ys, color, line width in px, filled)
+    shapes: list[tuple[list, list, str, float, bool]] = field(default_factory=list)
     #: measurements (the Ruler): (x0, y0, x1, y1, label)
     rulers: list[tuple[float, float, float, float, str]] = field(default_factory=list)
     #: the box is the export area (the Export area tool): saved exactly, not shrunk to the cells
@@ -292,6 +295,11 @@ def _draw(spec: FigureSpec, crop: bool = True):
             ax.plot([rx0, rx1], [ry0, ry1], color=text_color, linewidth=1.6, zorder=6)
             ax.annotate(label, ((rx0 + rx1) / 2, (ry0 + ry1) / 2), xytext=(0, 4), textcoords="offset points",
                         ha="center", va="bottom", color=text_color, fontsize=FONT_SIZE, zorder=6)
+        for xs, ys, color, width, filled in spec.shapes:
+            # The fill see-through, as on the canvas (shapes.columns' fill_alpha).
+            ax.add_patch(MplPolygon(np.column_stack([xs, ys]), closed=True, edgecolor=color,
+                                    facecolor=(*to_rgba(color)[:3], 0.35) if filled else "none",
+                                    linewidth=float(width) * 0.75, zorder=6.5))
         for tx, ty, text, size, color in spec.texts:
             # Sized as on screen relative to the map: the canvas's pixels scale to the figure's points.
             ax.text(tx, ty, text, color=color, fontsize=max(4.0, float(size) * 0.75), ha="left", va="center",

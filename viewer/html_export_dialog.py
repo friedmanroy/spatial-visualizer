@@ -79,7 +79,7 @@ class HtmlExportDialog:
                                                    margin=(10, 10, 0, 10))
         drop_row, _ = with_tooltip(self.drop_background,
                                    "Leaves out the genes the gene filter calls background (mitochondrial by "
-                                   "default), for a smaller file.", icon_top=10)
+                                   "default), for a smaller file.")
         self.include_regions = pn.widgets.Checkbox(name="Include the drawn regions' outlines", value=True,
                                                    margin=(6, 10, 0, 10))
         self.estimate = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(8, 10))

@@ -34,13 +34,14 @@ ACTIONS: list[Action] = [
     Action("tool:lasso", "Lasso tool", "l"),
     Action("tool:polygon", "Polygon tool", "p"),
     Action("tool:edit", "Edit outlines tool", "a"),
-    Action("tool:field", "Field select tool", "f"),
+    # Action("tool:field", "Field select tool", "f"),  (the tool is left out for now)
     Action("tool:wand", "Wand tool", "w"),
     Action("tool:ruler", "Ruler tool", "i"),
     Action("tool:text", "Text tool", "t"),
+    Action("tool:shapes", "Shapes tool", "s"),
     Action("tool:export", "Export area tool", "c"),
     Action("tool:eraser", "Eraser tool", "e"),
-    Action("tool:move", "Move sample tool", "v"),
+    # Action("tool:move", "Move sample tool", "v"),  (the tool is left out for now)
     Action("temp_pan", "Pan while held", "space"),
     Action("brush_smaller", "Smaller eraser brush", "["),
     Action("brush_bigger", "Bigger eraser brush", "]"),
@@ -51,7 +52,7 @@ ACTIONS: list[Action] = [
     Action("reset_view", "Reset view", "mod+0"),
     Action("zoom_in", "Zoom in", "="),
     Action("zoom_out", "Zoom out", "-"),
-    Action("escape", "Cancel / clear (field select, label selection)", "esc"),
+    Action("escape", "Cancel / clear (label selection)", "esc"),
 ]
 BY_ID = {a.id: a for a in ACTIONS}
 
