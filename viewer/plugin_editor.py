@@ -154,12 +154,14 @@ class _InputRow:
         row = []
         if t == "obs_field":
             row = [self.kind]
-        elif t in ("int", "float"):
+        elif t in ("int", "float", "cell_groups"):
             row = [self.min, self.max]
         elif t == "choice":
             row = [self.choices]
         self.options_row[:] = row
         self.default.placeholder = _DEFAULT_HINTS.get(t, "")
+        self.default.visible = t not in store.GROUP_TYPES
+        self.min.name, self.max.name = ("Min groups", "Max groups") if t == "cell_groups" else ("Min", "Max")
 
     def to_dict(self) -> dict:
         """The input as in a plugin file; raises ValueError for what can't be read."""
@@ -169,15 +171,15 @@ class _InputRow:
         options = {}
         if t == "obs_field" and self.kind.value != "any":
             options["kind"] = self.kind.value
-        if t in ("int", "float"):
+        if t in ("int", "float", "cell_groups"):
             for key, w in (("min", self.min), ("max", self.max)):
-                value = _number(w.value, t, f"{what}: {key}")
+                value = _number(w.value, "float" if t == "float" else "int", f"{what}: {key}")
                 if value is not None:
                     options[key] = value
         if t == "choice":
             options["choices"] = [c.strip() for c in self.choices.value.split(",") if c.strip()]
         try:
-            default = _parse_default(t, self.default.value)
+            default = None if t in store.GROUP_TYPES else _parse_default(t, self.default.value)
         except ValueError as exc:
             raise ValueError(f"{what}: the default must be {exc if str(exc) else 'of its type'}") from None
         d = {"name": self.name.value.strip(), "label": label, "type": t}

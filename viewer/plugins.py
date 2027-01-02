@@ -39,7 +39,11 @@ INPUT_TYPES = {
     "text": "text",
     "bool": "yes / no",
     "choice": "one of a list",
+    "cell_group": "a cell group (regions and / or field values)",
+    "cell_groups": "named cell groups (e.g. conditions)",
 }
+#: the types whose values are cells picked in the run dialog (no default)
+GROUP_TYPES = ("cell_group", "cell_groups")
 #: obs_field's `kind` option
 FIELD_KINDS = ("any", "categorical", "numeric")
 #: names the runner provides in every plugin's namespace: not usable as input names
@@ -123,7 +127,16 @@ def _check_input(d, taken: set[str]) -> Input:
             raise PluginError(f"input '{name}': a choice needs a list of choices (text)")
     if kind == "obs_field" and options.get("kind", "any") not in FIELD_KINDS:
         raise PluginError(f"input '{name}': 'kind' must be one of {', '.join(FIELD_KINDS)}")
+    if kind == "cell_groups":
+        for key in ("min", "max"):
+            v = options.get(key)
+            if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < 0):
+                raise PluginError(f"input '{name}': '{key}' must be a whole number of groups")
+        if options.get("min") is not None and options.get("max") is not None and options["min"] > options["max"]:
+            raise PluginError(f"input '{name}': 'min' is more than 'max'")
     default = d.get("default")
+    if default is not None and kind in GROUP_TYPES:
+        raise PluginError(f"input '{name}': cell groups have no default (they're picked when it runs)")
     if default is not None:
         try:
             default = _coerce(kind, default, options)

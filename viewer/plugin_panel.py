@@ -78,6 +78,158 @@ def _initial(inp: store.Input, last: dict, options, ds):
     return {"int": 0, "float": 0.0, "bool": False, "text": "", "obs_fields": [], "genes": []}.get(inp.type)
 
 
+def _region_map(state, ds) -> dict:
+    """The drawn regions of `ds` by the name shown in pickers (an embedding's region whose name
+    a spatial one has too: with its embedding's key)."""
+    out = {}
+    for store_ in (state.regions, state.embedding_regions):
+        if store_ is None or store_.dataset is not ds:
+            continue
+        for region in store_.items:
+            label = str(region.name)
+            if label in out:
+                label = f"{label} (on {region.coords})"
+            out[label] = region
+    return out
+
+
+class _GroupPicker:
+    """One cell group: drawn regions (a union) and / or values of a categorical field (a union);
+    both: the cells in both. `named`: with a name box (cell_groups)."""
+
+    def __init__(self, ds, regions: dict, spec: dict | None = None, named: bool = False, on_remove=None):
+        from .group_de import categorical_fields
+        self.ds, self.regions = ds, regions
+        spec = spec or {}
+        self.region_pick = pn.widgets.MultiChoice(name="Regions", options=list(regions),
+                                                  value=[r for r in spec.get("regions", []) if r in regions],
+                                                  placeholder="any", width=180, margin=(2, 4))
+        fields = categorical_fields(ds)
+        self.field = pn.widgets.Select(name="Field", options=["", *fields],
+                                       value=spec.get("field") if spec.get("field") in fields else "",
+                                       width=150, margin=(2, 4))
+        self.values = pn.widgets.MultiChoice(name="Values", options=[], placeholder="any",
+                                             sizing_mode="stretch_width", margin=(2, 4))
+        self._sync_values(spec.get("values", []))
+        self.field.param.watch(lambda e: self._sync_values([]), "value")
+        self.name = pn.widgets.TextInput(name="Name", value=spec.get("name", ""), placeholder="(from what's picked)",
+                                         width=140, margin=(2, 4)) if named else None
+        items = ([self.name] if named else []) + [self.region_pick, self.field, self.values]
+        if on_remove is not None:
+            remove = pn.widgets.Button(name="✕", width=30, button_type="light", margin=(20, 1, 2, 1),
+                                       description="Removes this group")
+            remove.on_click(lambda e: on_remove(self))
+            items.append(remove)
+        self.layout = pn.Row(*items, sizing_mode="stretch_width", margin=0)
+
+    def _categories(self) -> list[str]:
+        field = self.field.value
+        return [str(c) for c in self.ds.classify(field).categories] if field else []
+
+    def _sync_values(self, keep: list):
+        options = self._categories()
+        self.values.options = options
+        self.values.value = [v for v in keep if v in options]
+        self.values.disabled = not options
+
+    def spec(self) -> dict:
+        d = {"regions": list(self.region_pick.value), "field": self.field.value or None,
+             "values": list(self.values.value)}
+        if self.name is not None:
+            d["name"] = self.name.value.strip()
+        return d
+
+    def label(self) -> str:
+        """The group's name: the one typed, else made from what's picked ("Tumor ∧ T cell")."""
+        if self.name is not None and self.name.value.strip():
+            return self.name.value.strip()
+        parts = []
+        if self.region_pick.value:
+            parts.append(" + ".join(self.region_pick.value))
+        if self.values.value:
+            parts.append(" + ".join(self.values.value))
+        return " ∧ ".join(parts)
+
+    def mask(self, what: str) -> np.ndarray:
+        """The group's cells, as a True/False mask over adata's cells; raises ValueError when
+        nothing is picked or no cell is in it."""
+        n = self.ds.adata.n_obs
+        chosen_regions = [self.regions[r] for r in self.region_pick.value if r in self.regions]
+        if not chosen_regions and not (self.field.value and self.values.value):
+            raise ValueError(f"{what}: pick regions and / or values of a field")
+        mask = np.ones(n, dtype=bool)
+        if chosen_regions:
+            in_regions = np.zeros(n, dtype=bool)
+            for region in chosen_regions:
+                in_regions[np.asarray(region.cells, dtype=np.int64)] = True
+            mask &= in_regions
+        if self.field.value and self.values.value:
+            spec = self.ds.classify(self.field.value)
+            wanted = np.array([str(c) in set(self.values.value) for c in spec.categories] + [False])
+            mask &= wanted[np.asarray(spec.codes)]  # code -1 (missing) hits the trailing False
+        if not mask.any():
+            raise ValueError(f"{what}: no cell is in it")
+        return mask
+
+
+class _GroupsControl:
+    """A cell_group input (one picker) or a cell_groups input (named pickers, + Group)."""
+
+    def __init__(self, inp: store.Input, ds, regions: dict, last: dict):
+        self.inp, self.ds, self.regions = inp, ds, regions
+        self.many = inp.type == "cell_groups"
+        saved = last.get(inp.name)
+        self.pickers: list[_GroupPicker] = []
+        title = pn.pane.HTML(f"<div style='font-size:12px'>{html.escape(inp.label)}</div>", margin=(4, 5, 0, 5))
+        head = [title]
+        if inp.help:
+            head.append(pn.widgets.TooltipIcon(value=inp.help, margin=(2, 0, 0, 0)))
+        self.rows = pn.Column(sizing_mode="stretch_width", margin=(0, 5))
+        items = [pn.Row(*head, margin=0), self.rows]
+        if self.many:
+            specs = [x for x in saved if isinstance(x, dict)] if isinstance(saved, list) else []
+            for spec in specs or [None] * max(int(inp.options.get("min") or 1), 1):
+                self._add(spec)
+            add = pn.widgets.Button(name="+ Group", button_type="light", width=80, margin=(2, 5))
+            add.on_click(lambda e: self._add(None))
+            items.append(add)
+        else:
+            self._add(saved if isinstance(saved, dict) else None)
+        self.layout = pn.Column(*items, sizing_mode="stretch_width", margin=(4, 0))
+
+    def _add(self, spec):
+        self.pickers.append(_GroupPicker(self.ds, self.regions, spec, named=self.many,
+                                         on_remove=self._remove if self.many else None))
+        self.rows[:] = [p.layout for p in self.pickers]
+
+    def _remove(self, picker):
+        self.pickers.remove(picker)
+        self.rows[:] = [p.layout for p in self.pickers]
+
+    def value(self):
+        label = self.inp.label
+        if not self.many:
+            return self.pickers[0].mask(label)
+        o = self.inp.options
+        n = len(self.pickers)
+        if o.get("min") is not None and n < o["min"]:
+            raise ValueError(f"{label}: at least {o['min']} groups")
+        if o.get("max") is not None and n > o["max"]:
+            raise ValueError(f"{label}: at most {o['max']} groups")
+        groups = {}
+        for i, picker in enumerate(self.pickers, 1):
+            name = picker.label()
+            what = f"{label}, group {name or i}"
+            mask = picker.mask(what)
+            if name in groups:
+                raise ValueError(f"{label}: two groups are named '{name}'")
+            groups[name] = mask
+        return groups
+
+    def remembered(self):
+        return [p.spec() for p in self.pickers] if self.many else self.pickers[0].spec()
+
+
 class _Control:
     """One input's control and how its value is read."""
 
@@ -111,6 +263,7 @@ class _Control:
             self.widget = pn.widgets.Checkbox(value=bool(value), **{**common, "sizing_mode": None})
         else:
             self.widget = pn.widgets.TextInput(value=value or "", **common)
+        self.layout = self.widget
 
     def value(self):
         """The control's value for the code; raises ValueError saying what's missing or wrong."""
@@ -157,7 +310,7 @@ class PluginRunner:
                                                           "before the code, e.g. after something it set up broke")
         self.status = pn.pane.HTML("", margin=(10, 6, 0, 6), styles=HINT_STYLE, sizing_mode="stretch_width")
         self.info = pn.widgets.TooltipIcon(value=" ", margin=(8, 0, 0, 0))
-        self.inputs = pn.Column(sizing_mode="stretch_width", margin=0)
+        self.inputs = pn.Column(sizing_mode="stretch_width", margin=0, scroll=True, max_height=320)
         self.output = OutputArea(margin=0)
         self.run_btn.on_click(lambda e: pn.state.execute(self._on_run))
         self.preamble_btn.on_click(lambda e: pn.state.execute(lambda: self._on_run(force_preamble=True)))
@@ -176,8 +329,10 @@ class PluginRunner:
         self.plugin = plugin
         self.set_title(plugin.name)
         last = store.last_inputs(plugin)
-        self.controls = [_Control(inp, ds, last) for inp in plugin.inputs] if ds is not None else []
-        self.inputs[:] = [c.widget for c in self.controls]
+        regions = _region_map(self.state, ds) if ds is not None else {}
+        self.controls = [(_GroupsControl(inp, ds, regions, last) if inp.type in store.GROUP_TYPES
+                          else _Control(inp, ds, last)) for inp in plugin.inputs] if ds is not None else []
+        self.inputs[:] = [c.layout for c in self.controls]
         self.preamble_btn.visible = bool(plugin.preamble.strip())
         self.info.value = self._info_text(plugin)
         if self.plugin is not getattr(self, "_shown_plugin", None):
