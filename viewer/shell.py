@@ -25,7 +25,7 @@ from . import cache, themes, windows
 from .code_console import CodeConsole
 from . import plugins as plugin_store
 from .plugin_editor import PluginEditor
-from .plugin_panel import PluginManager, PluginRunner
+from .plugin_panel import ImportPreview, PluginManager, PluginRunner
 from .collapsible import Collapsible
 from .dialog import Dialog
 from . import session_log
@@ -204,12 +204,15 @@ class _Frame:
             state, self._code_changes, lambda modal: setattr(self.dialogs["plugin"].box, "modal", modal),
             lambda title: setattr(self.dialogs["plugin"].box, "title", title))
         self.dialogs["plugin"] = Dialog("Plugin", self.plugin_runner.layout, width=680, height=620)
-        self.plugin_manager = PluginManager(self._open_plugin, self._edit_plugin, self._refresh_analysis_menu)
-        self.dialogs["plugins"] = Dialog("Plugins", self.plugin_manager.layout, width=560,
+        self.plugin_manager = PluginManager(self._open_plugin, self._edit_plugin, self._preview_import,
+                                            self._refresh_analysis_menu, busy=state.busy)
+        self.dialogs["plugins"] = Dialog("Plugins", self.plugin_manager.layout, width=620,
                                          on_open=self.plugin_manager.refresh)
         self.plugin_editor = PluginEditor(self._open_plugin, self._plugin_saved,
                                           lambda: self.dialogs["plugin editor"].hide())
         self.dialogs["plugin editor"] = Dialog("Create plugin", self.plugin_editor.layout, width=900, height=760)
+        self.plugin_import = ImportPreview(self._plugin_imported, lambda: self.dialogs["plugin import"].hide())
+        self.dialogs["plugin import"] = Dialog("Import plugin", self.plugin_import.layout, width=820, height=700)
         self.updates = UpdateDialog(state)
         self.dialogs["updates"] = self.updates.dialog
         if single_cell is not None:
@@ -515,6 +518,16 @@ class _Frame:
         self.plugin_editor.edit(plugin)
         self.dialogs["plugin editor"].box.title = "Create plugin" if plugin is None else f"Edit plugin: {plugin.name}"
         self.dialogs["plugin editor"].show()
+
+    def _preview_import(self, plugin, path):
+        self.plugin_import.open(plugin, path)
+        self.dialogs["plugin import"].show()
+
+    def _plugin_imported(self, plugin):
+        self._refresh_analysis_menu()
+        if self.dialogs["plugins"].is_open:
+            self.plugin_manager.refresh()
+        self._say(f"Imported the plugin {plugin.name}: it's in the Analysis menu.")
 
     def _plugin_saved(self, plugin):
         self._refresh_analysis_menu()

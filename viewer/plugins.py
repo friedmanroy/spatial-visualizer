@@ -346,3 +346,51 @@ def helpers(adata) -> dict:
         adata.obsm[str(key)] = full
 
     return {"put_obs": put_obs, "put_obsm": put_obsm, "column_name": column_name}
+
+
+# ---------------------------------------------------------------- export and import
+EXPORT_SUFFIX = ".svplugin.json"
+MAX_IMPORT_BYTES = 5_000_000  # (a plugin file is code and a form: anything bigger isn't one)
+
+
+def export(plugin: Plugin, path: str):
+    """Writes the plugin to `path` to share: its name, description, preamble, inputs and code
+    (not its working folder or the values last used)."""
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(plugin.to_dict(), f, indent=2, ensure_ascii=False)
+
+
+def read_file(path: str) -> Plugin:
+    """A plugin file to import, checked (not saved); raises PluginError / OSError."""
+    if os.path.getsize(path) > MAX_IMPORT_BYTES:
+        raise PluginError("the file is too large to be a plugin")
+    with open(path, encoding="utf-8") as f:
+        try:
+            d = json.load(f)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise PluginError(f"not a plugin file (not valid JSON: {exc})") from None
+    return from_dict(d)
+
+
+def find_by_name(name: str) -> Plugin | None:
+    for plugin in list_plugins()[0]:
+        if plugin.name.strip().lower() == name.strip().lower():
+            return plugin
+    return None
+
+
+def free_name(name: str) -> str:
+    """`name`, or `name 2`, `name 3`... whichever no saved plugin has."""
+    taken = {p.name.strip().lower() for p in list_plugins()[0]}
+    out, i = name, 1
+    while out.strip().lower() in taken:
+        i += 1
+        out = f"{name} {i}"
+    return out
+
+
+def save_import(plugin: Plugin, replace: Plugin | None = None) -> Plugin:
+    """Saves an imported plugin: in place of `replace` (same file and folder: its clones stay;
+    its preamble runs again if it differs), or as a new plugin."""
+    plugin.id = replace.id if replace is not None else None
+    return save(plugin)

@@ -310,7 +310,9 @@ aren't kept.
    a draft folder (`cache/plugins/_draft`), which moves to the plugin's folder when it's saved,
    so a preamble that already ran doesn't run again. Casei and Palantir are written in phase 5,
    since both need the cell-group inputs of phase 4.
-3. **Export and import**, with the read-only preview.
+3. **Export and import** (done), with the read-only preview. Both use the app's own file dialogs
+   (`file_picker`). The preview is its own dialog, with Replace it / Keep both when a plugin of
+   that name is saved.
 4. **Cell groups:** the `cell_group` and `cell_groups` inputs, with their checks.
 5. **Test cases:** run Casei and Palantir on a test file. This needs installing Casei, torch and
    Palantir into `cache/user-packages`, so I'll ask before that install. Fix whatever they turn

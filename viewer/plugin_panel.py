@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import html
 import os
+import re
 
 import numpy as np
 import panel as pn
@@ -292,15 +293,21 @@ class PluginRunner:
 
 
 class PluginManager:
-    """Analysis -> Plugins…: the saved plugins, each with Run, Edit and Delete, and Create plugin….
-    `on_run(plugin)` opens its run dialog; `on_edit(plugin or None)` opens the editor (None: a new
-    plugin); `on_change()` is called after one is deleted (the menu lists them)."""
+    """Analysis -> Plugins…: the saved plugins, each with Run, Edit, Export and Delete, and Create
+    plugin… and Import…. `on_run(plugin)` opens its run dialog; `on_edit(plugin or None)` opens the
+    editor (None: a new plugin); `on_import(plugin, path)` opens the import preview for a plugin
+    read from a file; `on_change()` is called after one is deleted (the menu lists them); `busy`:
+    the page's BusyOverlay, shown while a file dialog is open."""
 
-    def __init__(self, on_run, on_edit, on_change):
-        self.on_run, self.on_edit, self.on_change = on_run, on_edit, on_change
+    def __init__(self, on_run, on_edit, on_import, on_change, busy=None):
+        self.on_run, self.on_edit, self.on_import, self.on_change, self.busy = on_run, on_edit, on_import, on_change, busy
         self.create_btn = pn.widgets.Button(name="Create plugin…", button_type="primary", width=130,
                                             margin=(8, 5, 4, 5))
         self.create_btn.on_click(lambda e: self.on_edit(None))
+        self.import_btn = pn.widgets.Button(name="Import…", width=90, margin=(8, 5, 4, 5),
+                                            description="Adds a plugin from a file someone exported "
+                                                        "(its code is shown before it's saved)")
+        self.import_btn.on_click(lambda e: pn.state.execute(self._on_import))
         self.list = pn.Column(sizing_mode="stretch_width", margin=0)
         self.note = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(4, 5))
         self.info = pn.widgets.TooltipIcon(
@@ -310,7 +317,8 @@ class PluginManager:
         self._armed: str | None = None  # the plugin whose Delete was clicked once
         self.layout = pn.Column(
             pn.Row(pn.pane.HTML("<b>Saved plugins</b>", margin=(8, 5, 0, 5)), self.info, margin=0),
-            self.list, self.note, self.create_btn, sizing_mode="stretch_width", margin=0)
+            self.list, self.note, pn.Row(self.create_btn, self.import_btn, margin=0),
+            sizing_mode="stretch_width", margin=0)
 
     def refresh(self):
         plugins, broken = store.list_plugins()
@@ -319,6 +327,10 @@ class PluginManager:
             run = pn.widgets.Button(name="Run…", width=70, button_type="primary", margin=(2, 4))
             edit = pn.widgets.Button(name="Edit…", width=70, margin=(2, 4))
             edit.on_click(lambda e, p=plugin: self.on_edit(p))
+            export = pn.widgets.Button(name="Export…", width=78, margin=(2, 4),
+                                       description="Saves the plugin to a file to share (its code and form, not "
+                                                   "its working folder)")
+            export.on_click(lambda e, p=plugin: pn.state.execute(lambda: self._on_export(p)))
             delete = pn.widgets.Button(name="Delete", width=70, button_type="light", margin=(2, 4),
                                        description="Deletes the plugin and its working folder (clones, "
                                                    "downloads): click again to confirm")
@@ -328,7 +340,7 @@ class PluginManager:
                     if plugin.description else "")
             rows.append(pn.Row(pn.pane.HTML(f"<div>{html.escape(plugin.name)}</div>{desc}",
                                             sizing_mode="stretch_width", margin=(4, 5)),
-                               run, edit, delete, sizing_mode="stretch_width", margin=0))
+                               run, edit, export, delete, sizing_mode="stretch_width", margin=0))
         if not plugins:
             rows.append(pn.pane.HTML("No plugins saved yet.", styles=HINT_STYLE, margin=(4, 5)))
         self.list[:] = rows
@@ -345,3 +357,102 @@ class PluginManager:
         session_log.action(f"plugin: deleted {plugin.name}")
         self.refresh()
         self.on_change()
+
+    async def _on_export(self, plugin):
+        from .file_picker import ask_save_path
+        stem = re.sub(r"[^\w.-]+", "_", plugin.name).strip("_") or "plugin"
+        path = await ask_save_path(stem + store.EXPORT_SUFFIX, self.busy)
+        if not path:
+            return
+        try:
+            store.export(store.load(plugin.id), path)
+        except (OSError, store.PluginError) as exc:
+            self.note.object = f"<b>Couldn't export {html.escape(plugin.name)}:</b> {html.escape(str(exc))}"
+            return
+        session_log.action(f"plugin: exported {plugin.name} to {path}")
+        self.note.object = f"Exported {html.escape(plugin.name)} to <code>{html.escape(path)}</code>."
+
+    async def _on_import(self):
+        from .file_picker import ask_open_paths
+        paths = await ask_open_paths("*.json", busy=self.busy)
+        if not paths:
+            return
+        path = paths[0]
+        try:
+            plugin = store.read_file(path)
+        except (OSError, store.PluginError) as exc:
+            self.note.object = f"<b>Can't import {html.escape(os.path.basename(path))}:</b> {html.escape(str(exc))}"
+            return
+        self.note.object = ""
+        self.on_import(plugin, path)
+
+
+class ImportPreview:
+    """The import preview: a plugin read from a file, shown whole (preamble and code read-only)
+    before it's saved. `open(plugin, path)`: fills it; `on_saved(plugin)`: after Import; `close()`."""
+
+    def __init__(self, on_saved, close):
+        from .plugin_editor import _code_editor
+        self.on_saved, self.close = on_saved, close
+        self.plugin: store.Plugin | None = None
+        self.summary = pn.pane.HTML("", sizing_mode="stretch_width", margin=(4, 5))
+        self.warning = pn.pane.HTML(
+            "<b>Check the code before importing.</b> A plugin runs Python with your user's full rights: "
+            "import only plugins from people you trust.", sizing_mode="stretch_width", margin=(4, 5),
+            styles={"font-size": "12px", "color": "var(--sv-danger, #c0392b)"})
+        self.preamble = _code_editor("", 5)
+        self.code = _code_editor("", 14)
+        for editor in (self.preamble, self.code):
+            editor.readonly = True
+        self.clash = pn.widgets.RadioButtonGroup(options=["Replace it", "Keep both"], value="Keep both",
+                                                 button_type="primary", button_style="outline", margin=(2, 5))
+        self.clash_note = pn.pane.HTML("", styles=HINT_STYLE, margin=(8, 5, 0, 5))
+        self.import_btn = pn.widgets.Button(name="Import", button_type="primary", width=80)
+        self.cancel_btn = pn.widgets.Button(name="Cancel", button_type="light", width=80)
+        self.status = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(10, 6, 0, 6))
+        self.import_btn.on_click(self._on_import)
+        self.cancel_btn.on_click(lambda e: self.close())
+        self.clash_row = pn.Row(self.clash_note, self.clash, margin=0)
+        self.layout = pn.Column(
+            pn.Row(self.import_btn, self.cancel_btn, self.status, margin=(0, 0, 4, 0), sizing_mode="stretch_width"),
+            pn.Column(self.warning, self.summary, self.clash_row,
+                      pn.pane.HTML("<b>Preamble</b>", margin=(8, 5, 0, 5)), self.preamble,
+                      pn.pane.HTML("<b>Code</b>", margin=(8, 5, 0, 5)), self.code,
+                      sizing_mode="stretch_both", scroll=True, margin=0),
+            sizing_mode="stretch_both", margin=0)
+
+    def open(self, plugin: store.Plugin, path: str):
+        self.plugin = plugin
+        inputs = "".join(f"<li>{html.escape(i.label)} (<code>{html.escape(i.name)}</code>: "
+                         f"{html.escape(store.INPUT_TYPES[i.type])})</li>" for i in plugin.inputs)
+        self.summary.object = (
+            f"<div><b>{html.escape(plugin.name)}</b> from <code>{html.escape(path)}</code></div>"
+            + (f"<div style='font-size:12px'>{html.escape(plugin.description)}</div>" if plugin.description else "")
+            + (f"<div style='font-size:12px;margin-top:4px'>Inputs:<ul style='margin:2px 0'>{inputs}</ul></div>"
+               if inputs else "<div style='font-size:12px'>No inputs.</div>"))
+        self.preamble.value = plugin.preamble or "# (no preamble)"
+        self.code.value = plugin.code or "# (no code)"
+        existing = store.find_by_name(plugin.name)
+        self.clash_row.visible = existing is not None
+        if existing is not None:
+            self.clash_note.object = f"A plugin named {html.escape(existing.name)} is already saved:"
+            self.clash.value = "Keep both"
+        self.status.object = ""
+
+    def _on_import(self, event):
+        plugin = self.plugin
+        if plugin is None:
+            return
+        existing = store.find_by_name(plugin.name)
+        replace = existing if existing is not None and self.clash.value == "Replace it" else None
+        if existing is not None and replace is None:
+            plugin.name = store.free_name(plugin.name)
+        try:
+            store.save_import(plugin, replace)
+        except (OSError, store.PluginError) as exc:
+            self.status.object = f"<b>Not imported:</b> {html.escape(str(exc))}"
+            return
+        session_log.action(f"plugin: imported {plugin.name}")
+        self.plugin = None
+        self.close()
+        self.on_saved(plugin)
