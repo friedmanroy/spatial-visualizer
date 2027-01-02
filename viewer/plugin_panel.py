@@ -312,8 +312,10 @@ class PluginRunner:
         self.info = pn.widgets.TooltipIcon(value=" ", margin=(8, 0, 0, 0))
         self.inputs = pn.Column(sizing_mode="stretch_width", margin=0, scroll=True, max_height=320)
         self.output = OutputArea(margin=0)
-        self.run_btn.on_click(lambda e: pn.state.execute(self._on_run))
-        self.preamble_btn.on_click(lambda e: pn.state.execute(lambda: self._on_run(force_preamble=True)))
+        # (async callbacks as they are: Panel awaits only what it sees is async, so a lambda
+        # returning a coroutine would make one that never runs)
+        self.run_btn.on_click(self._on_run_click)
+        self.preamble_btn.on_click(self._on_preamble_click)
         self.stop_btn.on_click(self._on_stop)
         self.layout = pn.Column(
             pn.Row(self.run_btn, self.stop_btn, self.preamble_btn, self.status, self.info, margin=0,
@@ -362,6 +364,12 @@ class PluginRunner:
         if problems:
             raise ValueError("; ".join(problems))
         return values
+
+    async def _on_run_click(self, event):
+        await self._on_run()
+
+    async def _on_preamble_click(self, event):
+        await self._on_run(force_preamble=True)
 
     async def _on_run(self, force_preamble: bool = False):
         plugin, ds = self.plugin, self.state.spatial
@@ -462,7 +470,7 @@ class PluginManager:
         self.import_btn = pn.widgets.Button(name="Import…", width=90, margin=(8, 5, 4, 5),
                                             description="Adds a plugin from a file someone exported "
                                                         "(its code is shown before it's saved)")
-        self.import_btn.on_click(lambda e: pn.state.execute(self._on_import))
+        self.import_btn.on_click(self._on_import)
         self.list = pn.Column(sizing_mode="stretch_width", margin=0)
         self.note = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(4, 5))
         self.info = pn.widgets.TooltipIcon(
@@ -485,7 +493,8 @@ class PluginManager:
             export = pn.widgets.Button(name="Export…", width=78, margin=(2, 4),
                                        description="Saves the plugin to a file to share (its code and form, not "
                                                    "its working folder)")
-            export.on_click(lambda e, p=plugin: pn.state.execute(lambda: self._on_export(p)))
+            export.plugin = plugin
+            export.on_click(self._on_export_click)
             delete = pn.widgets.Button(name="Delete", width=70, button_type="light", margin=(2, 4),
                                        description="Deletes the plugin and its working folder (clones, "
                                                    "downloads): click again to confirm")
@@ -513,6 +522,9 @@ class PluginManager:
         self.refresh()
         self.on_change()
 
+    async def _on_export_click(self, event):
+        await self._on_export(event.obj.plugin)
+
     async def _on_export(self, plugin):
         from .file_picker import ask_save_path
         stem = re.sub(r"[^\w.-]+", "_", plugin.name).strip("_") or "plugin"
@@ -527,7 +539,7 @@ class PluginManager:
         session_log.action(f"plugin: exported {plugin.name} to {path}")
         self.note.object = f"Exported {html.escape(plugin.name)} to <code>{html.escape(path)}</code>."
 
-    async def _on_import(self):
+    async def _on_import(self, event=None):
         from .file_picker import ask_open_paths
         paths = await ask_open_paths("*.json", busy=self.busy)
         if not paths:

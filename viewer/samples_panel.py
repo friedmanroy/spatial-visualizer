@@ -90,7 +90,12 @@ class SamplesPanel:
             if self.sample_select.value != ids[0]:
                 self.sample_select.value = ids[0]
         elif action == "rename" and ids:
-            pn.state.execute(lambda: self._rename(ids[0], str(value)))
+            old, new = ids[0], str(value)
+
+            async def rename():  # (an async function: Panel runs a lambda returning a coroutine without awaiting it)
+                await self._rename(old, new)
+
+            pn.state.execute(rename)
         elif action == "visible" and ids:
             ds.set_sample_hidden(ids[0], not value)
             self.refresh()
