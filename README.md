@@ -148,6 +148,22 @@ unzip a newer version yourself instead, copy `cache/` into the new folder.
   from the console, to start over when they don't work together. Restart the app afterwards.
 - The code runs with your user's full rights, like any script you run yourself.
 
+**Plugins** (**Analysis -> Plugins...**)
+- A plugin is Python code saved for reuse, with a small form in front of it. Saved plugins are
+  listed in the Analysis menu; each opens a dialog with its inputs and **Run**. Output shows while
+  it runs and what it adds to `adata` shows in the viewer, as with the Interactive code console.
+- **Create plugin...** opens the editor: a name and description, a **preamble** that runs once on
+  this computer (`%pip install ...`, `!git clone ...`), the **inputs** (fields, genes, embeddings,
+  layers, numbers, text, yes/no, a choice, and cell groups: drawn regions and / or values of a
+  field) and the **code**, which gets `adata` and one variable per input. **Test run** tries it
+  without saving.
+- Plugins are saved in `cache/plugins`, so app updates keep them. **Export...** saves one to a file
+  to share; **Import...** shows a plugin file's code before saving it. Import only plugins from
+  people you trust: a plugin runs with your user's full rights.
+- Two examples to import, in `plugins/examples/`: **Casei** (condition-specific cell–cell
+  interactions) and **Palantir** (pseudotime from root cells). Their preambles install the
+  libraries (Casei brings torch) the first time they run.
+
 **Large data**
 - Samples over a million spots are pooled into hexagons for analysis and drawing; zoom in to
   see single cells. Samples over 30 million spots can be pooled while the file is read, so they
@@ -245,6 +261,7 @@ uv.lock                 exact versions of every package, used by the launchers
 Start Spatial Visualizer (Mac).command / (Windows).bat   double-click launchers
 Start Spatial Visualizer (Linux).desktop / (Linux).sh     Linux launcher (the .desktop runs the .sh)
 install_vis.bash        one-time macOS setup if the launcher is blocked
+plugins/examples/       example plugins to import (Casei, Palantir)
 viewer/
   cli.py                starts the server
   app.py                start page + tabbed viewer
@@ -261,6 +278,7 @@ viewer/
   h5ad_export.py, figure_*.py        saving
   code_console.py, console_engine.py, cell_keys.py   Interactive code console
   layers.py, user_packages.py         its layers and installed packages
+  plugins.py, plugin_panel.py, plugin_editor.py   plugins: store, run dialog and manager, editor
   file_picker.py        native file dialogs (osascript / zenity / kdialog / Tk)
   cache.py              per-file choices saved to cache/
 ```

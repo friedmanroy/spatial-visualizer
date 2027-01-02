@@ -1,0 +1,94 @@
+{
+  "format": 1,
+  "name": "Casei",
+  "description": "Condition-specific cell–cell interactions (nitzanlab/Casei): for each condition, the cells on its most confident edges (casei_<condition>), and with two conditions, interaction programs scored per cell (casei_prog_<k>). Runs on the visible cells.",
+  "preamble": "%pip install https://github.com/nitzanlab/Casei/archive/refs/heads/main.zip",
+  "inputs": [
+    {
+      "name": "conditions",
+      "label": "Conditions",
+      "type": "cell_groups",
+      "options": {
+        "min": 2
+      },
+      "help": "Each condition: drawn regions and / or values of a field (both: the cells in both). Conditions can't share cells."
+    },
+    {
+      "name": "sample_key",
+      "label": "Sample field",
+      "type": "obs_field",
+      "options": {
+        "kind": "categorical"
+      },
+      "help": "The field that tells the samples apart. Each sample is split by condition, so one graph holds one condition."
+    },
+    {
+      "name": "n_neighbors",
+      "label": "Neighbors",
+      "type": "int",
+      "default": 5,
+      "options": {
+        "min": 1
+      }
+    },
+    {
+      "name": "hidden_channels",
+      "label": "Hidden channels",
+      "type": "int",
+      "default": 64,
+      "options": {
+        "min": 1
+      }
+    },
+    {
+      "name": "epochs",
+      "label": "Epochs",
+      "type": "int",
+      "default": 100,
+      "options": {
+        "min": 1
+      }
+    },
+    {
+      "name": "lr",
+      "label": "Learning rate",
+      "type": "float",
+      "default": 0.001,
+      "options": {
+        "min": 0
+      }
+    },
+    {
+      "name": "keep_fraction",
+      "label": "Edge keep fraction",
+      "type": "float",
+      "default": 0.05,
+      "options": {
+        "min": 0,
+        "max": 1
+      },
+      "help": "The share of each condition's edges kept, by confidence: their cells are True in casei_<condition>."
+    },
+    {
+      "name": "n_programs",
+      "label": "Interaction programs",
+      "type": "int",
+      "default": 1,
+      "options": {
+        "min": 0
+      },
+      "help": "Only with exactly two conditions: the programs of their difference, each scored per cell as casei_prog_<k>."
+    },
+    {
+      "name": "program_genes",
+      "label": "Genes per program",
+      "type": "int",
+      "default": 20,
+      "options": {
+        "min": 1
+      },
+      "help": "Each program is scored (scanpy's score_genes) on its genes with the largest loadings."
+    }
+  ],
+  "code": "import numpy as np\nimport pandas as pd\nimport scanpy as sc\nimport scipy.sparse as sp\nimport casei\n\nnames = list(conditions)\nvis = adata.obs[\"vis_cells\"].to_numpy(dtype=bool)\n\n# 1. Cells: visible cells in a condition; a cell in two conditions stops the run.\nmember = np.stack([conditions[n] & vis for n in names])\noverlap = member.sum(0) > 1\nif overlap.any():\n    pairs = [f\"{a} and {b}\" for i, a in enumerate(names) for b in names[i + 1:]\n             if (member[i] & member[names.index(b)]).any()]\n    raise ValueError(f\"{int(overlap.sum())} cells are in more than one condition ({', '.join(pairs)}): \"\n                     \"make the conditions not overlap\")\nrows = np.flatnonzero(member.any(0))\nlabel = np.array(names, dtype=object)[member[:, rows].argmax(0)]\nprint(f\"{len(rows):,} cells in {len(names)} conditions: \" +\n      \", \".join(f\"{n} {int(member[i].sum()):,}\" for i, n in enumerate(names)))\n\n# 2. The subset: raw counts when the app normalized .X (Casei normalizes it itself), else .X\nsub = adata[rows].copy()\nif \"raw_counts\" in globals():\n    sub.X = raw_counts[rows].copy()\n    sub.uns.pop(\"log1p\", None)\nsub.obs[\"condition\"] = pd.Categorical(label, categories=names)\nsub.obs[\"casei_sample\"] = (sub.obs[sample_key].astype(str) + \"__\" + sub.obs[\"condition\"].astype(str)).values\n\n# sample x condition pseudo-samples: each graph holds one condition. Too small for the kNN graph: left out.\nsizes = sub.obs[\"casei_sample\"].value_counts()\nsmall = sizes[sizes <= n_neighbors]\nif len(small):\n    print(f\"Left out (at most {n_neighbors} cells, too few for the neighbor graph): \" + \", \".join(small.index))\n    sub = sub[~sub.obs[\"casei_sample\"].isin(small.index)].copy()\nsub.obs[\"condition\"] = sub.obs[\"condition\"].cat.remove_unused_categories()\nif sub.obs[\"condition\"].nunique() < 2:\n    raise ValueError(\"fewer than two conditions are left with enough cells\")\n\n# 3. Casei\ncasei.set_random_seed(42)\ndata_list, label_encoder, adata_f = casei.preprocess_adata(\n    sub, n_neighbors=n_neighbors, condition_key=\"condition\", sample_id_key=\"casei_sample\", spatial_key=\"spatial\")\nprint(f\"Graphs: {len(data_list)} (sample x condition); genes used: {adata_f.n_vars:,}\")\nmodel, edge_results = casei.train_edge_predictor(\n    data_list, adata_f, label_encoder, in_channels=adata_f.n_vars,\n    hidden_channels=hidden_channels, epochs=epochs, lr=lr)\n\n# 4. Per condition: cells that are an endpoint of a kept edge (the top keep_fraction of its edges by\n#    confidence, as casei.store_edge_confidence_matrix keeps them)\nedges = pd.DataFrame(edge_results)\nfor name in names:\n    group = edges[edges[\"true_label\"].astype(str) == name].sort_values(\"confidence\", ascending=False)\n    kept = group.head(max(1, int(len(group) * keep_fraction))) if len(group) else group\n    cells = pd.Index(pd.unique(np.concatenate([kept[\"u\"].astype(str), kept[\"v\"].astype(str)]))) if len(kept) else pd.Index([])\n    col = \"casei_\" + column_name(name)\n    put_obs(col, pd.Series(True, index=cells, dtype=bool))\n    print(f\"{col}: {int(adata.obs[col].sum()):,} cells on {len(kept):,} kept edges\")\n\n# 5. Interaction programs: only with exactly two conditions (first vs second)\nif n_programs > 0:\n    if len(names) != 2:\n        print(f\"Interaction programs skipped: they compare exactly two conditions ({len(names)} given)\")\n    else:\n        c1, c2 = names\n        _, _, delta = casei.contrast_gene_interactions(model, adata_f, label_encoder, cond1=c1, cond2=c2)\n        dec = casei.enr.decompose_differential_matrix(delta)\n        genes = np.asarray(adata_f.var_names)\n        progs = [(abs(v), dec[\"pos_eigvecs\"][:, i], c1) for i, v in enumerate(dec[\"pos_eigvals\"])] + \\\n                [(abs(v), dec[\"neg_eigvecs\"][:, i], c2) for i, v in enumerate(dec[\"neg_eigvals\"])]\n        progs.sort(key=lambda p: -p[0])\n        for k, (_, vec, stronger) in enumerate(progs[:n_programs], 1):\n            top = list(genes[np.argsort(-np.abs(vec))[:program_genes]])\n            sc.tl.score_genes(adata, top, score_name=f\"casei_prog_{k}\")\n            print(f\"casei_prog_{k} (stronger in {stronger}): {', '.join(top)}\")\n"
+}

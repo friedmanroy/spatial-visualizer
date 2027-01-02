@@ -314,11 +314,19 @@ aren't kept.
    (`file_picker`). The preview is its own dialog, with Replace it / Keep both when a plugin of
    that name is saved.
 4. **Cell groups** (done): the `cell_group` and `cell_groups` inputs, with their checks. Cell-group inputs have no default; the groups last picked are remembered by region name, field and values.
-5. **Test cases:** run Casei and Palantir on a test file. This needs installing Casei, torch and
-   Palantir into `cache/user-packages`, so I'll ask before that install. Fix whatever they turn
-   up. Then decide whether to ship them as example plugin files in the repo, e.g.
-   `plugins/examples/`, for importing.
-6. **README:** a Plugins section under Features, and the new modules in the maintainers' layout.
+5. **Test cases** (written, not run): Casei and Palantir are in `plugins/examples/` as plugin
+   files to import, written from the libraries' source:
+   - Casei's `preprocess_adata` log-normalizes its input unless `uns['log1p']` is set, so the
+     plugin hands it `raw_counts` when the app normalized `.X`.
+   - Kept edges per condition are recomputed from `train_edge_predictor`'s results with Casei's
+     own rule (top `keep_fraction` per condition by confidence, at least one).
+   - Programs: `decompose_differential_matrix` gives eigenvectors of the positive and negative
+     parts of delta. The plugin pools both, ranks by |eigenvalue|, scores each program's genes
+     with the largest |loading|, and prints which condition each is stronger in.
+   - Palantir needs `obsm['X_pca']`: computed on the copy when missing (after normalizing raw
+     counts).
+   The user chose to run them on their own data, so nothing was installed here.
+6. **README** (done): a Plugins section under Features, and the new modules in the maintainers' layout.
 
 ## Calls this plan makes (can be changed)
 

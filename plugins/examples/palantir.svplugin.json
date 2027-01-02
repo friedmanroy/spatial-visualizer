@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "name": "Palantir",
+  "description": "Pseudotime from a root (dpeerlab/Palantir): obs['palantir_pseudotime'] and the diffusion space it's computed in, obsm['X_diffusion']. Runs on the visible cells.",
+  "preamble": "%pip install palantir",
+  "inputs": [
+    {
+      "name": "root",
+      "label": "Root cells",
+      "type": "cell_group",
+      "help": "Where the trajectory starts: the root is the cell of this group nearest its center of mass in diffusion space."
+    },
+    {
+      "name": "n_waypoints",
+      "label": "Waypoints",
+      "type": "int",
+      "default": 1200,
+      "options": {
+        "min": 10
+      }
+    }
+  ],
+  "code": "import numpy as np\nimport scanpy as sc\nimport palantir\n\nvis = adata.obs[\"vis_cells\"].to_numpy(dtype=bool)\nroots = root & vis\nif not roots.any():\n    raise ValueError(\"no visible cell is in the root group\")\n\n# 1. A copy of the visible cells, with PCA (Palantir's diffusion maps start from it)\ndata = adata[vis].copy()\nif \"X_pca\" not in data.obsm:\n    X = data.X\n    values = X.data if hasattr(X, \"data\") else np.asarray(X)\n    if \"log1p\" not in data.uns and np.allclose(values[:1000], np.round(values[:1000])):\n        sc.pp.normalize_total(data)  # (raw counts: normalized and logged first)\n        sc.pp.log1p(data)\n    sc.pp.pca(data)\n\n# 2. Diffusion maps and the multiscaled space Palantir uses\npalantir.utils.run_diffusion_maps(data)\nms = palantir.utils.determine_multiscale_space(data)\n\n# 3. The root: the root cell nearest to the root cells' center of mass in that space\nin_root = roots[vis]\npts = ms.values[in_root]\ncenter = pts.mean(0)\nroot_cell = data.obs_names[np.flatnonzero(in_root)[np.argmin(((pts - center) ** 2).sum(1))]]\nprint(f\"Root cell: {root_cell} (of {int(in_root.sum()):,} root cells)\")\n\n# 4. Palantir\npalantir.core.run_palantir(data, root_cell, num_waypoints=n_waypoints)\n\n# 5. Kept: pseudotime and the diffusion space\nput_obs(\"palantir_pseudotime\", data.obs[\"palantir_pseudotime\"])\nput_obsm(\"X_diffusion\", ms.values, data.obs_names)\nprint(\"Saved obs['palantir_pseudotime'] and obsm['X_diffusion']\")\n"
+}
