@@ -2,7 +2,7 @@
   "format": 1,
   "name": "Casei",
   "description": "Condition-specific cell–cell interactions (nitzanlab/Casei): for each condition, the cells on its most confident edges (casei_<condition>), and with two conditions, interaction programs scored per cell (casei_prog_<k>). Runs on the visible cells.",
-  "preamble": "%pip install https://github.com/nitzanlab/Casei/archive/refs/heads/main.zip",
+  "preamble": "# torch 2.16 stopped exporting torch.jit.script, which torch-geometric (2.8) still uses on import\n%pip install \"torch<2.16\" https://github.com/nitzanlab/Casei/archive/refs/heads/main.zip",
   "inputs": [
     {
       "name": "conditions",

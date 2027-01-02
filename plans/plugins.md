@@ -208,8 +208,10 @@ interactions, from edges in per-sample spatial kNN graphs.
 
 **Preamble:**
 ```
-%pip install https://github.com/nitzanlab/Casei/archive/refs/heads/main.zip
+%pip install "torch<2.16" https://github.com/nitzanlab/Casei/archive/refs/heads/main.zip
 ```
+torch is kept below 2.16: 2.16 stopped exporting `torch.jit.script`, which torch-geometric 2.8 still
+calls on import (found when the plugin was first run).
 Installing from GitHub's zip rather than `git+https://…` means git isn't needed, which matters
 on Windows. It brings in torch and torch-geometric. Those have installed through the console's
 protected installer before.
