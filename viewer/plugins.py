@@ -186,6 +186,8 @@ def _path(plugin_id: str) -> str:
 
 def _new_id(name: str) -> str:
     base = re.sub(r"[^0-9A-Za-z_]", "", re.sub(r"\s+", "_", name.strip())) or "plugin"
+    if base.startswith("_"):  # (ids starting with _ are the editor's: its draft folder)
+        base = "plugin" + base
     out, i = base, 1
     while os.path.exists(_path(out)) or os.path.exists(os.path.join(PLUGINS_DIR, out)):
         i += 1

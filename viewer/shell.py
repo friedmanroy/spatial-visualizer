@@ -24,6 +24,7 @@ import panel as pn
 from . import cache, themes, windows
 from .code_console import CodeConsole
 from . import plugins as plugin_store
+from .plugin_editor import PluginEditor
 from .plugin_panel import PluginManager, PluginRunner
 from .collapsible import Collapsible
 from .dialog import Dialog
@@ -203,9 +204,12 @@ class _Frame:
             state, self._code_changes, lambda modal: setattr(self.dialogs["plugin"].box, "modal", modal),
             lambda title: setattr(self.dialogs["plugin"].box, "title", title))
         self.dialogs["plugin"] = Dialog("Plugin", self.plugin_runner.layout, width=680, height=620)
-        self.plugin_manager = PluginManager(self._open_plugin, self._refresh_analysis_menu)
-        self.dialogs["plugins"] = Dialog("Plugins", self.plugin_manager.layout, width=520,
+        self.plugin_manager = PluginManager(self._open_plugin, self._edit_plugin, self._refresh_analysis_menu)
+        self.dialogs["plugins"] = Dialog("Plugins", self.plugin_manager.layout, width=560,
                                          on_open=self.plugin_manager.refresh)
+        self.plugin_editor = PluginEditor(self._open_plugin, self._plugin_saved,
+                                          lambda: self.dialogs["plugin editor"].hide())
+        self.dialogs["plugin editor"] = Dialog("Create plugin", self.plugin_editor.layout, width=900, height=760)
         self.updates = UpdateDialog(state)
         self.dialogs["updates"] = self.updates.dialog
         if single_cell is not None:
@@ -499,6 +503,24 @@ class _Frame:
 
     def _refresh_analysis_menu(self):
         self.menu_buttons["Analysis"].items = [(i, i) if i else None for i in self._analysis_items()]
+
+    def _edit_plugin(self, plugin):
+        """Opens the editor on `plugin` (as saved now), or on a new one (None)."""
+        if plugin is not None:
+            try:
+                plugin = plugin_store.load(plugin.id)
+            except (OSError, plugin_store.PluginError) as exc:
+                self._say(f"Couldn't open the plugin {plugin.name}: {exc}")
+                return
+        self.plugin_editor.edit(plugin)
+        self.dialogs["plugin editor"].box.title = "Create plugin" if plugin is None else f"Edit plugin: {plugin.name}"
+        self.dialogs["plugin editor"].show()
+
+    def _plugin_saved(self, plugin):
+        self._refresh_analysis_menu()
+        self.dialogs["plugin editor"].box.title = f"Edit plugin: {plugin.name}"
+        if self.dialogs["plugins"].is_open:
+            self.plugin_manager.refresh()
 
     def _open_plugin(self, plugin):
         self.plugin_runner.open(plugin)

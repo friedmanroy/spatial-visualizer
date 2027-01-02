@@ -292,11 +292,15 @@ class PluginRunner:
 
 
 class PluginManager:
-    """Analysis -> Plugins…: the saved plugins, each with Run and Delete. `on_run(plugin)` opens
-    its run dialog; `on_change()` is called after one is deleted (the menu lists them)."""
+    """Analysis -> Plugins…: the saved plugins, each with Run, Edit and Delete, and Create plugin….
+    `on_run(plugin)` opens its run dialog; `on_edit(plugin or None)` opens the editor (None: a new
+    plugin); `on_change()` is called after one is deleted (the menu lists them)."""
 
-    def __init__(self, on_run, on_change):
-        self.on_run, self.on_change = on_run, on_change
+    def __init__(self, on_run, on_edit, on_change):
+        self.on_run, self.on_edit, self.on_change = on_run, on_edit, on_change
+        self.create_btn = pn.widgets.Button(name="Create plugin…", button_type="primary", width=130,
+                                            margin=(8, 5, 4, 5))
+        self.create_btn.on_click(lambda e: self.on_edit(None))
         self.list = pn.Column(sizing_mode="stretch_width", margin=0)
         self.note = pn.pane.HTML("", styles=HINT_STYLE, sizing_mode="stretch_width", margin=(4, 5))
         self.info = pn.widgets.TooltipIcon(
@@ -306,13 +310,15 @@ class PluginManager:
         self._armed: str | None = None  # the plugin whose Delete was clicked once
         self.layout = pn.Column(
             pn.Row(pn.pane.HTML("<b>Saved plugins</b>", margin=(8, 5, 0, 5)), self.info, margin=0),
-            self.list, self.note, sizing_mode="stretch_width", margin=0)
+            self.list, self.note, self.create_btn, sizing_mode="stretch_width", margin=0)
 
     def refresh(self):
         plugins, broken = store.list_plugins()
         rows = []
         for plugin in plugins:
             run = pn.widgets.Button(name="Run…", width=70, button_type="primary", margin=(2, 4))
+            edit = pn.widgets.Button(name="Edit…", width=70, margin=(2, 4))
+            edit.on_click(lambda e, p=plugin: self.on_edit(p))
             delete = pn.widgets.Button(name="Delete", width=70, button_type="light", margin=(2, 4),
                                        description="Deletes the plugin and its working folder (clones, "
                                                    "downloads): click again to confirm")
@@ -322,7 +328,7 @@ class PluginManager:
                     if plugin.description else "")
             rows.append(pn.Row(pn.pane.HTML(f"<div>{html.escape(plugin.name)}</div>{desc}",
                                             sizing_mode="stretch_width", margin=(4, 5)),
-                               run, delete, sizing_mode="stretch_width", margin=0))
+                               run, edit, delete, sizing_mode="stretch_width", margin=0))
         if not plugins:
             rows.append(pn.pane.HTML("No plugins saved yet.", styles=HINT_STYLE, margin=(4, 5)))
         self.list[:] = rows
