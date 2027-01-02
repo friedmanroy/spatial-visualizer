@@ -36,5 +36,5 @@ spatial-visualizer = "viewer.cli:main"
 packages = ["viewer", "viewer.themes"]
 
 [tool.setuptools.package-data]
-viewer = ["data/*.json", "*.js", "*.css"]
+viewer = ["data/*.json", "*.js", "*.css", "static/*.js"]
 "viewer.themes" = ["*.css"]

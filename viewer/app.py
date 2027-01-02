@@ -48,6 +48,8 @@ def build() -> pn.viewable.Viewable:
     # codeeditor: the Interactive code console's editor (Ace);
     # notifications: tells the user when a file dialog can't be opened (viewer.file_picker)
     pn.extension("tabulator", "codeeditor", notifications=True)
+    # Tooltips near the right edge open leftwards (served by cli.main's static_dirs)
+    pn.config.js_files = {**pn.config.js_files, "sv_tooltip_flip": "/sv-static/tooltip_flip.js"}
     # Before anything is made: components take the theme's design when they're created.
     themes.apply(cache.get_setting("theme"))
     state = AppState()

@@ -5,6 +5,7 @@ import os
 import socket
 import sys
 import threading
+from pathlib import Path
 
 import panel as pn
 
@@ -182,6 +183,7 @@ def main():
         # --random-port: a copy started by "Open another window" (viewer.windows).
         port=_random_port() if "--random-port" in sys.argv[1:] else _free_port(DEFAULT_PORT),
         title="Spatial Transcriptomics Visualizer",
+        static_dirs={"sv-static": str(Path(__file__).parent / "static")},
         show=True,
         unused_session_lifetime_milliseconds=_UNUSED_SESSION_MS,
         check_unused_sessions_milliseconds=_SESSION_CHECK_MS,
