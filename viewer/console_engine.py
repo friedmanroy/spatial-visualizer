@@ -348,17 +348,23 @@ class Result:
     interrupted: bool = False
 
 
-class _Capture(io.TextIOBase):
-    """Stands in for sys.stdout / sys.stderr while cells run: what the cell's thread writes goes
-    to the cell's output, what any other thread writes goes on to the real stream."""
+#: the engine running code now (runs are one at a time, _RUN_LOCK): where printed text goes
+_active: "Engine | None" = None
+_captured = False
 
-    def __init__(self, real, owner: "Engine"):
-        self.real, self.owner = real, owner
+
+class _Capture(io.TextIOBase):
+    """Stands in for sys.stdout / sys.stderr (one pair for every engine, put in place once): what
+    the running code's thread writes goes to its engine's output, what any other thread writes
+    goes on to the real stream."""
+
+    def __init__(self, real):
+        self.real = real
 
     def write(self, s):
-        sink = self.owner._sink
-        if sink is not None and threading.get_ident() == self.owner._thread:
-            self.owner._write(s)
+        engine = _active
+        if engine is not None and engine._sink is not None and threading.get_ident() == engine._thread:
+            engine._write(s)
             return len(s)
         return self.real.write(s)
 
@@ -462,13 +468,14 @@ def _make_shell(engine: "Engine"):
     def system(command: str):
         """!command: output in the cell (not the server's terminal); !pip installs as %pip does."""
         from . import user_packages
-        shell.user_ns["_exit_code"] = user_packages.shell_command(shell.var_expand(command, depth=1))
+        shell.user_ns["_exit_code"] = user_packages.shell_command(shell.var_expand(command, depth=1),
+                                                                    cwd=engine.cwd)
 
     def getoutput(command: str, split: bool = True, depth: int = 0):
         """x = !command, !!command: the command's output lines."""
         from IPython.utils.text import SList
         from . import user_packages
-        lines = user_packages.shell_output(shell.var_expand(command, depth=depth + 1))
+        lines = user_packages.shell_output(shell.var_expand(command, depth=depth + 1), cwd=engine.cwd)
         return SList(lines) if split else "\n".join(lines)
 
     shell.system = system
@@ -487,17 +494,20 @@ class Engine:
         self._thread: int | None = None
         self._outputs: list[Output] | None = None
         self._shell = None
-        self._installed = False
+        #: the folder `!commands` run in (None: the app's); a plugin's own folder
+        self.cwd: str | None = None
         from . import user_packages
         user_packages.activate()  # packages installed from the console before
         self.provided = Provided()  # the columns provided to the last cell (their names)
         self._lines: dict[int, list[str]] = {}
 
-    def _install(self):
-        if not self._installed:
-            sys.stdout = _Capture(sys.stdout, self)
-            sys.stderr = _Capture(sys.stderr, self)
-            self._installed = True
+    @staticmethod
+    def _install():
+        global _captured
+        if not _captured:
+            sys.stdout = _Capture(sys.stdout)
+            sys.stderr = _Capture(sys.stderr)
+            _captured = True
 
     def _write(self, s: str):
         """Text printed by the running cell. Kept bounded: past a few times what can be shown,
@@ -631,6 +641,8 @@ class Engine:
             self._outputs, self._sink, self._sink_len = result.outputs, [], 0
             self._dropped = 0
         self._thread = threading.get_ident()
+        global _active
+        _active = self
         import matplotlib
         matplotlib.use("Agg")  # (as the rest of the app: no windows)
         import matplotlib.pyplot as plt

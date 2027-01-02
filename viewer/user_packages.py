@@ -32,16 +32,21 @@ RESET_MARKER = os.path.join(cache.CACHE_DIR, "user-packages.reset")
 _APP_DIST = "spatial-visualizer"
 
 
+_finished_reset = False  # (checked once per start: later engines don't delete mid-session)
+
+
 def activate():
     """Makes the console's packages importable (after the app's own); first finishes a reset
     that couldn't delete every file last time."""
-    if os.path.exists(RESET_MARKER):
+    global _finished_reset
+    if not _finished_reset and os.path.exists(RESET_MARKER):
         shutil.rmtree(USER_DIR, ignore_errors=True)
         if not os.path.exists(USER_DIR):
             try:
                 os.remove(RESET_MARKER)
             except OSError:
                 pass
+    _finished_reset = True
     if os.path.isdir(USER_DIR) and USER_DIR not in sys.path:
         sys.path.append(USER_DIR)
     importlib.invalidate_caches()
@@ -141,13 +146,13 @@ def pip_args(command: str) -> list[str] | None:
     return None if m is None else shlex.split(m.group(1) or "", posix=os.name != "nt")
 
 
-def _stream(cmd, out, shell: bool = False) -> int:
+def _stream(cmd, out, shell: bool = False, cwd: str | None = None) -> int:
     """Runs `cmd` (a list; with `shell`, a command line for the system shell), passing each line
     it writes to `out`; its exit code. Stopped (KeyboardInterrupt in this thread): the process is
     ended too."""
     env = {**os.environ, "NO_COLOR": "1", "UV_NO_PROGRESS": "1"}
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
-                            encoding="utf-8", errors="replace", shell=shell)
+                            encoding="utf-8", errors="replace", shell=shell, cwd=cwd)
     try:
         for line in proc.stdout:
             out(line.rstrip("\n"))
@@ -158,19 +163,19 @@ def _stream(cmd, out, shell: bool = False) -> int:
             proc.wait()
 
 
-def shell_command(command: str, out=print) -> int:
+def shell_command(command: str, out=print, cwd: str | None = None) -> int:
     """`!command` in the console: pip commands install with uv as %pip does; anything else runs in
-    the system shell, its output shown in the cell. Its exit code."""
+    the system shell (in `cwd`: a plugin's folder), its output shown in the cell. Its exit code."""
     args = pip_args(command)
     if args is not None:
         return 0 if pip(args, out) else 1
-    return _stream(command, out, shell=True)
+    return _stream(command, out, shell=True, cwd=cwd)
 
 
-def shell_output(command: str) -> list[str]:
+def shell_output(command: str, cwd: str | None = None) -> list[str]:
     """`x = !command` / `!!command`: the lines the command writes (pip commands as in shell_command)."""
     lines = []
-    shell_command(command, lines.append)
+    shell_command(command, lines.append, cwd=cwd)
     return lines
 
 
@@ -205,6 +210,8 @@ def reset(out=print) -> bool:
     failed = []
     shutil.rmtree(USER_DIR, onexc=lambda func, path, exc: failed.append(path))
     importlib.invalidate_caches()
+    from . import plugins
+    plugins.forget_preambles()  # (their installs are gone: each plugin's preamble runs again)
     out(f"Removed {len(names)} package(s) installed from the console" + (f": {', '.join(names)}." if names else "."))
     if failed:
         with open(RESET_MARKER, "w", encoding="utf-8") as f:

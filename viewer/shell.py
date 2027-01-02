@@ -23,6 +23,8 @@ import panel as pn
 
 from . import cache, themes, windows
 from .code_console import CodeConsole
+from . import plugins as plugin_store
+from .plugin_panel import PluginManager, PluginRunner
 from .collapsible import Collapsible
 from .dialog import Dialog
 from . import session_log
@@ -197,6 +199,13 @@ class _Frame:
         self.console = CodeConsole(state, self._code_changes, lambda modal: setattr(self.dialogs["code"].box, "modal", modal))
         self.dialogs["code"] = Dialog("Interactive code", self.console.layout, width=780, height=640,
                                       on_open=self.console.shown)
+        self.plugin_runner = PluginRunner(
+            state, self._code_changes, lambda modal: setattr(self.dialogs["plugin"].box, "modal", modal),
+            lambda title: setattr(self.dialogs["plugin"].box, "title", title))
+        self.dialogs["plugin"] = Dialog("Plugin", self.plugin_runner.layout, width=680, height=620)
+        self.plugin_manager = PluginManager(self._open_plugin, self._refresh_analysis_menu)
+        self.dialogs["plugins"] = Dialog("Plugins", self.plugin_manager.layout, width=520,
+                                         on_open=self.plugin_manager.refresh)
         self.updates = UpdateDialog(state)
         self.dialogs["updates"] = self.updates.dialog
         if single_cell is not None:
@@ -471,10 +480,29 @@ class _Frame:
                               *(["Cell / hexagon filter…"] if sp and self.parts.hexes else [])],
             "Tools": [*(["Compute embedding (PCA / UMAP / t-SNE)…"] if sc else []),
                       "Leiden clustering…", *(["Align image…"] if "Align image" in d else [])],
-            "Analysis": ["Cell typing…", "Differential expression…", None, "Interactive code…"],
+            "Analysis": self._analysis_items(),
             "Window": self._window_items(),
             "Help": ["Check for updates…", None, "About"],
         }
+
+    def _analysis_items(self) -> list:
+        """The Analysis menu, the saved plugins at its end (self._plugin_items: label -> plugin)."""
+        items = ["Cell typing…", "Differential expression…", None, "Interactive code…", None, "Plugins…"]
+        self._plugin_items = {}
+        plugins, _ = plugin_store.list_plugins()
+        for plugin in plugins:
+            label = plugin.name
+            while label in items or label in self._plugin_items:
+                label += " (plugin)"
+            self._plugin_items[label] = plugin
+        return items + list(self._plugin_items)
+
+    def _refresh_analysis_menu(self):
+        self.menu_buttons["Analysis"].items = [(i, i) if i else None for i in self._analysis_items()]
+
+    def _open_plugin(self, plugin):
+        self.plugin_runner.open(plugin)
+        self.dialogs["plugin"].show()
 
     def _window_items(self) -> list:
         names = ["Color by", *self.panels[self.view]]
@@ -504,6 +532,14 @@ class _Frame:
         item, parts = event.new, self.parts
         session_log.action(f"menu: {item}")
         self.message.object = ""
+        plugin = getattr(self, "_plugin_items", {}).get(item)
+        if plugin is not None:
+            try:
+                self._open_plugin(plugin_store.load(plugin.id))  # (as saved now)
+            except (OSError, plugin_store.PluginError) as exc:
+                self._say(f"Couldn't open the plugin {plugin.name}: {exc}")
+                self._refresh_analysis_menu()
+            return
         if item == "Undo":
             self._undo()
         elif item == "Redo":
@@ -569,6 +605,8 @@ class _Frame:
             self.dialogs["de"].show()
         elif item == "Interactive code…":
             self.dialogs["code"].show()
+        elif item == "Plugins…":
+            self.dialogs["plugins"].show()
         elif item == "Reset panel layout":
             with pn.io.hold():
                 self.shown = {name: True for name in self.shown}

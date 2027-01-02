@@ -35,6 +35,38 @@ _TEXT_STYLE = ("margin:2px 0 0 0;padding:2px 8px;font-size:12px;white-space:pre-
                "font-family:ui-monospace,Menlo,Consolas,monospace;max-height:420px;overflow:auto")
 
 
+def region_sets(state, ds) -> list[list]:
+    """The drawn regions (spatial, embedding) of `ds`, for the reg_ columns."""
+    sets = []
+    for store in (state.regions, state.embedding_regions):
+        if store is not None and store.dataset is ds and store.items:
+            sets.append(list(store.items))
+    return sets
+
+
+def raw_counts(ds):
+    """The raw counts when the app normalized .X itself (so they aren't in adata), else None."""
+    return ds.counts if ds.counts is not None and ds.normalized_spots else None
+
+
+def run_kwargs(state, ds, namespace: dict) -> dict:
+    """Engine.run_on's arguments for running code on `ds` (the console's cells, plugins): the
+    regions, visible cells and genes, and what the viewer can't do without. Puts raw_counts in
+    `namespace` (or takes it out)."""
+    raw = raw_counts(ds)
+    if raw is not None:
+        namespace["raw_counts"] = raw
+    else:
+        namespace.pop("raw_counts", None)
+    visible = ds.visible_cells() if ds.left_out is not None else None
+    try:
+        hidden_genes = ds.background_mask()
+    except Exception:
+        hidden_genes = None
+    return dict(region_sets=region_sets(state, ds), visible_cells=visible, hidden_genes=hidden_genes,
+                protected=(ds.sample_col,) if ds.sample_col else (), protected_obsm=SPATIAL_KEYS)
+
+
 class CodeConsole:
     """`layout`: the panel; `shown()`: call when its dialog opens. `state`: the AppState;
     `on_changes(changes)`: brings the viewer up to date with what a cell changed
@@ -98,15 +130,10 @@ class CodeConsole:
         return self.state.spatial
 
     def _region_sets(self, ds) -> list[list]:
-        sets = []
-        for store in (self.state.regions, self.state.embedding_regions):
-            if store is not None and store.dataset is ds and store.items:
-                sets.append(list(store.items))
-        return sets
+        return region_sets(self.state, ds)
 
     def _raw_counts(self, ds):
-        """The raw counts when the app normalized .X itself (so they aren't in adata), else None."""
-        return ds.counts if ds.counts is not None and ds.normalized_spots else None
+        return raw_counts(ds)
 
     def shown(self):
         """Brings the names list and the (?) text up to date (the dialog just opened)."""
@@ -311,17 +338,7 @@ class CodeConsole:
         self.stop_btn.disabled = False
         self.status.object = "Running…"
         self.set_modal(True)
-        ns = self.engine.namespace
-        raw = self._raw_counts(ds)
-        if raw is not None:
-            ns["raw_counts"] = raw
-        else:
-            ns.pop("raw_counts", None)
-        visible = ds.visible_cells() if ds.left_out is not None else None
-        try:
-            hidden_genes = ds.background_mask()
-        except Exception:
-            hidden_genes = None
+        kwargs = run_kwargs(self.state, ds, self.engine.namespace)
         cell.clear()
 
         def pump():  # the output so far, while the cell runs
@@ -331,9 +348,7 @@ class CodeConsole:
 
         poll = pn.state.add_periodic_callback(pump, period=LIVE_PERIOD_MS)
         try:
-            result, changes = await asyncio.to_thread(self.engine.run_on, ds.adata, code, self._region_sets(ds),
-                                                      visible, hidden_genes, (ds.sample_col,) if ds.sample_col else (),
-                                                      SPATIAL_KEYS)
+            result, changes = await asyncio.to_thread(self.engine.run_on, ds.adata, code, **kwargs)
         finally:
             poll.stop()
             self._running_cell = None
@@ -356,6 +371,55 @@ class CodeConsole:
             self.status.object = "Stopping…"
 
 
+class OutputArea:
+    """Where a run's output goes (a console cell's, a plugin's): text, errors, tables and figures,
+    shown while the code runs. `column`: the panel."""
+
+    def __init__(self, **kwargs):
+        self.column = pn.Column(sizing_mode="stretch_width", **kwargs)
+        self._shown = []
+
+    @staticmethod
+    def _pane(out):
+        if out.kind == "png":
+            return pn.pane.PNG(out.data, width=_FIGURE_WIDTH, margin=(2, 8))
+        if out.kind == "html":
+            return pn.pane.HTML(f"<div style='font-size:12px;max-height:420px;overflow:auto'>{out.data}</div>",
+                                sizing_mode="stretch_width", margin=(2, 8))
+        return pn.pane.HTML(OutputArea._text_html(out), sizing_mode="stretch_width", margin=0)
+
+    @staticmethod
+    def _text_html(out) -> str:
+        color = "color:var(--sv-danger, #c0392b);" if out.kind == "error" else ""
+        return f"<pre style='{_TEXT_STYLE}{color}'>{html.escape(str(out.data))}</pre>"
+
+    def clear(self):
+        self._shown = []
+        self.column[:] = []
+
+    def show(self, outputs):
+        """Shows a run's output so far (called repeatedly while it runs): panes already shown
+        are kept, the text still being printed is updated in place, new pieces are added."""
+        shown = getattr(self, "_shown", [])
+        keep = 0
+        while keep < len(shown) and keep < len(outputs):
+            old, new = shown[keep], outputs[keep]
+            if old is new:
+                keep += 1
+                continue
+            if old.kind == new.kind and old.kind in ("text", "error") and keep == len(shown) - 1:
+                if old.data != new.data:  # the text still being printed: update it in place
+                    self.column[keep].object = self._text_html(new)
+                shown[keep] = new
+                keep += 1
+                continue
+            break
+        panes = list(self.column.objects[:keep]) + [self._pane(o) for o in outputs[keep:]]
+        if keep != len(self.column.objects) or len(outputs) > keep:
+            self.column[:] = panes
+        self._shown = list(outputs)
+
+
 class _Cell:
     """One cell of the notebook: its editor, [n] label, run / delete buttons and output."""
 
@@ -372,14 +436,14 @@ class _Cell:
                                                      "Ctrl/Cmd+Enter: and stays)")
         self.del_btn = pn.widgets.Button(name="✕", width=32, margin=(2, 2), button_type="light",
                                          description="Deletes this cell (the variables it made stay)")
-        self.output = pn.Column(sizing_mode="stretch_width", margin=(0, 0, 0, 38))
+        self.output = OutputArea(margin=(0, 0, 0, 38))
         self.run_btn.on_click(lambda e: console.request(self))
         self.del_btn.on_click(lambda e: console.delete_cell(self))
         self.editor.param.watch(self._on_typed, "value_input")
         self.editor.param.watch(self._on_typed, "value")
         self.layout = pn.Column(
             pn.Row(self.label, self.editor, pn.Column(self.run_btn, self.del_btn, margin=0), margin=0),
-            self.output, sizing_mode="stretch_width", margin=(4, 0), css_classes=[f"{CELL_CLASS}{cell_id}"])
+            self.output.column, sizing_mode="stretch_width", margin=(4, 0), css_classes=[f"{CELL_CLASS}{cell_id}"])
 
     @staticmethod
     def _height(code: str) -> int:
@@ -402,42 +466,8 @@ class _Cell:
         if self.editor.value != code:
             self.editor.value = code
 
-    @staticmethod
-    def _pane(out):
-        if out.kind == "png":
-            return pn.pane.PNG(out.data, width=_FIGURE_WIDTH, margin=(2, 8))
-        if out.kind == "html":
-            return pn.pane.HTML(f"<div style='font-size:12px;max-height:420px;overflow:auto'>{out.data}</div>",
-                                sizing_mode="stretch_width", margin=(2, 8))
-        return pn.pane.HTML(_Cell._text_html(out), sizing_mode="stretch_width", margin=0)
-
-    @staticmethod
-    def _text_html(out) -> str:
-        color = "color:var(--sv-danger, #c0392b);" if out.kind == "error" else ""
-        return f"<pre style='{_TEXT_STYLE}{color}'>{html.escape(str(out.data))}</pre>"
-
     def clear(self):
-        self._shown = []
-        self.output[:] = []
+        self.output.clear()
 
     def show(self, outputs):
-        """Shows a run's output so far (called repeatedly while it runs): panes already shown
-        are kept, the text still being printed is updated in place, new pieces are added."""
-        shown = getattr(self, "_shown", [])
-        keep = 0
-        while keep < len(shown) and keep < len(outputs):
-            old, new = shown[keep], outputs[keep]
-            if old is new:
-                keep += 1
-                continue
-            if old.kind == new.kind and old.kind in ("text", "error") and keep == len(shown) - 1:
-                if old.data != new.data:  # the text still being printed: update it in place
-                    self.output[keep].object = self._text_html(new)
-                shown[keep] = new
-                keep += 1
-                continue
-            break
-        panes = list(self.output.objects[:keep]) + [self._pane(o) for o in outputs[keep:]]
-        if keep != len(self.output.objects) or len(outputs) > keep:
-            self.output[:] = panes
-        self._shown = list(outputs)
+        self.output.show(outputs)
